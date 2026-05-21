@@ -1,0 +1,2155 @@
+---
+output:
+  html_document:
+    number_sections: true
+    section_divs: false
+---
+<div style="text-align: center; margin-top: 4em; margin-bottom: 4em;">
+
+<h1>
+Analiza i prognozowanie kwartalnej produkcji <br>
+piwa w Australii w latach 1956–1994
+</h1>
+
+<h3 style="margin-top: 0.6em;">Case Study</h3>
+
+<p style="margin-top: 2em;">
+<strong>Autor:</strong> Kajetan Kowalski<br>
+<strong>Nr indeksu:</strong> 421071
+</p>
+
+<p style="margin-top: 1.5em;">
+Akademia Górniczo-Hutnicza im. Stanisława Staszica w Krakowie<br>
+semestr zimowy 2025/2026
+</p>
+
+</div>
+
+<hr>
+
+
+## Abstract {-}
+
+> Celem niniejszego projektu jest przeprowadzenie pełnego procesu analizy danych (Data Mining)
+> zgodnie ze standardem CRISP-DM. Punktem wyjścia do analizy są wylosowane parametry projektowe:
+>
+> - Zbiór danych: `beer_production.xlsx`,
+> - Wylosowana metoda: `Naiwny Klasyfikator Bayesa`,
+> - Dodatkowy zbiór danych: `Total_beer_available_for_consumption`.
+>
+> Niniejszy raport przedstawia proces analizy danych dotyczących kwartalnej produkcji piwa
+> w Australii w latach 1956–1994 w oparciu o dane `beer_production.xlsx`.
+> Celem projektu jest przeprowadzenie pełnego i kompleksowego procesu badawczego
+> zgodnie z metodologią CRISP-DM.
+>
+> W toku pracy poddano ocenie zasadności i przydatności Naiwnego Klasyfikatora Bayesa
+> w kontekście jednowymiarowego szeregu czasowego, wykazując jego ograniczenia
+> oraz niespełnienie założenia o niezależności obserwacji.
+> Z racji dowiedzenia braku zasadności stosowania Naiwnego Klasyfikatora Bayesa na badanym zbiorze danych,
+> sformułowany został nowy problem badawczy stawiający na regresję. Po dokonaniu testów różnych metod, najlepsze okazały się dwie:
+>
+> - `Regresja liniowa`
+> - `SVM`
+>
+> Ewaluację zdolności predykcyjnych przeprowadzono na wyodrębnionym zbiorze testowym
+> obejmującym cztery ostatnie obserwacje. Skuteczność modeli zweryfikowano
+> w oparciu o analizę błędów prognozy ex-post.
+
+#### Keywords: produkcja piwa, szeregi czasowe, naiwny klasyfikastor Bayesa, regresja, język R, EDA {-}
+
+
+## Wczytanie bibliotek {-}
+
+```{r wczytanie bibliotek, message=FALSE, warning=FALSE}
+library(readxl)
+library(tidyverse)
+library(zoo)
+library(dplyr)
+library(ggplot2)
+library(gridExtra)
+library(moments) 
+library(tseries)
+library(stringr) 
+library(forecast)
+library(imputeTS)
+library(viridis)
+library(strucchange)
+library(lmtest)
+library(Metrics)
+library(e1071)
+library(knitr)
+```
+
+## Wczytanie danych {-}
+
+Pierwszym etapem działania jest przebadanie danych, a żeby je przebadać należy je wczytać, co realizuje poniższy kod. Dane są zapisane w pliku `.xlsx`, oraz rozpoczynają się od 16 wiersza.
+
+```{r wczytanie danych, message=FALSE, warning=FALSE}
+data <- read_excel("beer_production.xlsx", range = cell_rows(16:169), col_names = FALSE)
+colnames(data) <- c("Quarter", "Production")
+data$Production <- as.numeric(data$Production)
+```
+
+Przykładowe 5 wierszy danych dla wglądu i zapoznania się ze strukturą:
+
+```{r wyswietlenie danych po wczytaniu}
+head(data,5)
+```
+# Zrozumienie Problemu (Business Understanding)
+
+### Zdefiniowanie problemu biznesowego {-}
+Dane dotyczą produkcji piwa (`beer_production`) i mają charakter ilościowy, a przede wszystkim są **rozłożone w czasie**. W ujęciu biznesowym, analiza takich danych częściej służy do prognozawania przyszłego popytu i podaży, co pozwala browarom na optymalizacje zakupu surowówm zarządzanie stanami magazynowymi oraz planowanie logistyki, niż ich klasyfikację.
+
+```{r, echo=FALSE, out.width="80%", fig.align="center"}
+knitr::include_graphics("Austr_beer.png")
+
+```
+Rys 1. Opracowanie własne na podstawie https://www.google.com/url?sa=t&source=web&rct=j&url=https%3A%2F%2Fwww.micetgroup.com%2Fes%2Fbeer-production-process-for-small-breweries-how-to-brew-craft-beer-step-by-step%2F&ved=0CBYQjRxqFwoTCKDrw4S2tZIDFQAAAAAdAAAAABAI&opi=89978449
+
+## Podejście badawcze i identyfikacja konfliktu metodycznego
+
+Wylosowana metoda (**Naiwny Klasyfikator Bayesa**) jest algorytmem służącym do problemów **klasyfikacyjnych**, czyli przypisywania obserwacji do danych ktegorii na podstawie podobieńswa cech, podczas gdy natura danych (ciągła produkcja w czasie) sugeruje problem regresji lub innej analizy szeregów czasowych.
+
+W związku z zaistniałym konfliktem plan badawczy niniejszej pracy zakłada następujące kroki:
+
+1. Zrozumienie Problemu 
+2. Wstępna analiza statystyczna i ocenienie jakości danych (Data Understanding)
+3. Przygotowanie danych (Data preparation)
+4. Eksploracja danych (EDA): Dekompozycja szeregu czasowego i analiza sezonowości, wykrycie punktów zwrotnych trendu (rok 1973), integracja z zewnętrznym zbiorem danych (Total_beer_available) w celu weryfikacji spójności rynkowej.
+5. Weryfikacja użyteczności i zasadności implementacji Naiwnego Klasyfikatora Bayesa
+6. Redefinicja problemu i modelowanie: Dobór i trenowanie modeli predykcyjnych: Regresji Liniowej (TSLM), Maszyny Wektorów Nośnych (SVM) oraz modelu stochastycznego SARIMA.
+7. Ewaluacja i wnioski: Porównanie skuteczności modeli na zbiorze testowym i sformułowanie rekomendacji biznesowych.
+
+Całość analizy przeprowadzona jest w środowisku R, wraz z dokumentowaniem kodu źródłowego w niniejszym raporcie.
+
+
+
+## Tło problemu
+Przemysł piwowarski odgrywa istotną rolę w australijskiej gospodarce, będąc jednym z kluczowych sektorów branży spożywczej i napojów alkoholowych. Według raportów Deloitte dla Alcohol Beverages Australia (okres 2018-2019), cały sektor napojów alkoholowych przyczyniał się do około 2,7% australijskiego PKB, generując łączną wartość dodaną rzędu 52 miliardów AUD i wspierając blisko 485 tysięcy miejsc pracy.
+
+W obrębie tego sektora piwo pozostaje dominującym napojem alkoholowym pod względem konsumpcji krajowej (ok. 39-44% udziału w całkowitym spożyciu alkoholu w latach 2010-2020), choć jego znaczenie eksportowe jest znacznie mniejsze niż wina. W 2019 roku eksport piwa stanowił zaledwie około 1% wartości całkowitych australijskich eksportów alkoholi (w porównaniu do ~85% dla wina i ~14% dla spirytualiów). Większość produkcji piwa (ok. 85-99%) jest przeznaczona na rynek krajowy, co podkreśla jego silne zakorzenienie w lokalnej gospodarce, łańcuchu dostaw (jęczmień, chmiel, opakowania, transport) oraz sektorze hospitality i turystyki.
+
+Mimo ograniczonego udziału w eksporcie, produkcja piwa generuje znaczące efekty mnożnikowe - według raportów Brewers Association of Australia (okres 2019-2022) sam sektor piwowarski (wraz z łańcuchem dostaw i sprzedażą detaliczną) przyczynia się do ok. 16-17 miliardów AUD rocznej aktywności ekonomicznej i wspiera dziesiątki tysięcy miejsc pracy, szczególnie w regionach wiejskich i rolniczych.
+
+(źródło: https://www.bordbia.ie/globalassets/bordbia.ie/newsevents/events/03--australian-best-business-practices-final--bord-bia.pdf, 
+https://www.alcoholbeveragesaustralia.org.au/wp-content/uploads/Alcohol-Beverages-Industry-Report-Deloitte.pdf
+)
+
+
+
+# Wstępna analiza statystyczna i ocenienie jakości danych (Data Understanding)
+Celem tego etapu jest weryfikacja poprawności strukturalnej zbioru oraz zbadanie podstawowych parametrów zmiennej objaśnianiej `Production`.
+
+
+```{r rozdzielenie roku i kwartału}
+data <- data %>%
+  mutate(
+    Year = as.numeric(str_sub(Quarter, 1, 4)),      
+    Q_num = str_sub(Quarter, -2, -1)                
+  )
+head(data,2)
+```
+Dokonane zostało rozdzielenie informacji o roku i kwartale, które wcześniej zakodowane były w jednej kolumnie. Dzięki wyodrębnieniu tych informacji na dwie odrębne kolumny uzyskane zostały następujące korzyści: po pierwsze, zmienna rok ma teraz postać numeryczną, co umożliwia bezpośrednie stosowanie metod statystyczych oraz analiz trendu w czasie. Po drugie, oddzielenie kwartału pozwala na łątwiejszą anlizę sezonowości oraz porównywanie obserwacji pomiedzy poszczególnymi kwartałami niezależnie od roku. Taki podział zwiększa czytelność danych, upraszcza filtrowanie i grupowanie obserwacji.
+
+## Struktura i kompleość danych.
+
+W tym kroku sprawdzona sprawdzonazostałą struktura danych, oraz obecność braków zakodowanych jako `NA`.
+
+```{r Struktura danych}
+str(data)
+
+```
+
+```{r identyfikacja braków danych}
+
+colSums(is.na(data))
+
+```
+
+
+```{r liczba braków danych}
+
+missing_values <- sum(is.na(data$Production))
+cat("Liczba brakujących wartości (NA):", missing_values)
+
+```
+
+Wstępna inspekcja techniczna potwierdza poprawność typów danych (wcześniej korygowanych). Zmienna czasowa została poprawnie zdekomponowana na składowe `Year` oraz `Q_num`, co umożliwi analizę sezonowości. Weryfikacja kompletności wykazała występowanie **jednego jawnego braku danych** (NA).
+
+##  Statystyki opisowe i identyfikacja anomalii
+
+```{r statystyki opisowe}
+summary(data$Production)
+
+cat("\nSkośność (Skewness):", skewness(data$Production, na.rm = TRUE), "\n")
+cat("Kurtoza (Kurtosis):", kurtosis(data$Production, na.rm = TRUE), "\n")
+```
+Analiza miar położenia i zmieności ukazuje występowanie pewnych istotnych nieprawidłowości - błędów grubych, które prowadzą do zaburzenia charakterystyki zjawiska:
+
+- Zakres zmienności produkcji wynosi **od 0.0 do aż 11410.0 megalitrów**. 
+  - **Minimalna wartość** (0.0 ML) jest niespójna z naturą procesu produkcji przemysłowej - jest to nierelana wartość więc należy ją traktować jako błąd zapisu lub nieustandaryzowane kodowanie braku odczytu wartości. 
+  - **Wartość maksymalna** (11410.0 ML) drastycznie odbiega od typowego zakresu (3. kwartyl = 468.7). Jest to wartość ponad 20-krotnie wyższa od mediany produkcji na przestrzeni przeszło 30 lat. Jest to wartość praktycznie nieosiągalna w rzeczywistych warunkach — 11 410,0 megalitrów piwa w kwartał odpowiada bowiem około 22,82 mld butelek o pojemności 0,5 L (dla porównania Chiny produkują rocznie około 17 mld butelek), co z kolei jest ekwiwalentem 4 564 basenów olimpijskich, w przybliżeniu porównwalne z objętością wody zgromadzoną w Morskim Oku. 
+
+- Obserwuje się przesunięcie miar tencencji centralnej: średnia arytmetyczna (478.7) jest przesunięta względem mediany (429.2). Jest to związane z charakterystyką tych miar - średnia jest znacznie bardziej wyczulona na obecnośc wartości odstających i w tym przypadku prawdziwą przeciętność danych lepiej reprezentuje mediana. 
+obrazuje ekstremalną skalę analizowanej wielkości.
+
+## Ocena rozkładu danych
+
+
+```{r wizualizacja rozkładu kod, echo=FALSE}
+p1 <- ggplot(data, aes(x = Production)) +
+  geom_histogram(
+    aes(y = after_stat(density)),
+    binwidth = 10,
+    fill = "skyblue",
+    color = "black",
+    alpha = 0.7,
+    na.rm = TRUE
+  ) +
+  geom_density(
+    color = "red",
+    linewidth = 1,
+    na.rm = TRUE
+  ) +
+  labs(
+    title = "Rozkład wielkości produkcji piwa",
+    subtitle = "Histogram z nałożoną krzywą gęstości",
+    x = "Produkcja [Ml]",
+    y = "Gęstość"
+  ) +
+  theme_minimal()
+```
+
+```{r  wizualizacja rozkładu}
+print(p1)
+```
+
+Parametry rozkładu sugerują na jego znaczne odchylenie od rozkładu normalnego:
+
+- **Skośność (12.0)** wskazuje na ekstremalną asymetrie prawostronną, co oznacza że rozkład jest silnie rozciągniety w strone wysokich wartości co potwierdza obecność outlierów górnych.
+- **Kurtoza (147.1)** osiąga bardzo wysoką wartość (leptokurtoza), co świadczy o wysmukłości rozkładu i obecności ciężkich ogonów. Oznacza to, że prawdopodobieństwo wystąpienia wartości odstająćych jest ekstremalnie wysokie.
+- **Załączony wykres gęstości** jednoznacznie obrazuje destrukcyjny wpływ zidentyfikowanych anomalii na strukturę danych. Ze względu na obecność skrajnej wartości maksymalnej (>11000), oś odciętych (X) została nienaturalnie rozciągnięta, co spowodowało "skompresowanie" właściwego rozkładu danych do wąskiego, pionowego pasma po lewej stronie wykresu.
+
+##  Wizualizacja przebiegu czasowego i sezonowości
+
+Początowo należy przekonwertować dane do obiektu TS (time series)
+
+```{r konwersja do TS}
+ts_data <- ts(data$Production, start = c(min(data$Year),1), frequency = 4)
+```
+
+W celu głębszego zrozumienia dynamiki procesu przeprowadzono wizualną oraz statystyczną analizę nieprzetworzonego jeszcze szeregu czasowego.
+
+### Analiza przebiegu zmienności
+W celu zbadania dynamiki procesu produkcji oraz weryfikacji ciągłości danych, sporządzono wykres liniowy szeregu czasowego. Poniższa wizualizacja prezentuje surowe dane, uwidaczniając zarówno strukturę badanego zjawiska, jak i krytyczne błędy w zbiorze.
+
+```{r wizualizacja TS, echo=FALSE}
+p2 <- ggplot(
+  data,
+  aes(
+    x = Year + (as.numeric(str_sub(Q_num, 2, 2)) - 1) / 4,
+    y = Production
+  )
+) +
+  geom_line(color = "steelblue", linewidth = 0.8, na.rm = TRUE) +
+  geom_point(size = 0.5, na.rm = TRUE) +
+  labs(
+    title = "Przebieg wielkości produkcji piwa w czasie",
+    subtitle = "Wizualizacja trendu i anomalii (szpilki)",
+    x = "Rok",
+    y = "Produkcja [Ml]"
+  ) +
+  theme_minimal()
+```
+
+```{r Wizualizacja danych TS}
+print(p2)
+```
+
+Wykres przebiegu wielkosci produkcji piwa w czasie uwydaynia i jednoznacznie potwierdza obecność błędów zasygnalizowanych wczesniej w statystykach opisowych. Widoczne jest nagłe załamanie krzywej do poziomu 0 w okolicy roku 1970 Q3, co stanowi przerwę w ciągłości procesu i najprawdopodobniej wynika z braku danych błędnie zakodowanego wartością liczbową. Najbardziej jednak wyróżnia się rok 1992 Q2 kiedy to odnotowany został peak produkcji **przekraczający 11 000 Ml**. Ta pojedyńcza obserwacja dfrastycznie zaburza skalę osi Y, powodując wizualne spłaszczenie pozostałych obserwacji i utrudniając precyzyjną ocene wariancji w pozostałych okresach.
+
+Pomimo obecności outlierów, wykres pozwala na wstępną identyfikację charakteru zjawiska. Zauważalny jest długoterminowy trend wzrostowy produkcji piwa, szczególnie widoczny w pierwszej połowie analizowanego okresu. Krzywa wykazuje regularną, powtarzalną zmienność o dużej częstotliwości, co jest silną przesłanką sugerującą występowanie sezonowości.
+
+Wizualizacja dowodzi, że surowe dane nie nadają się do bezpośredniego modelowania. Ekstremalny outlier w latach 90. zdominowałby funkcję kosztu w modelach regresyjnych (np. MSE), a spadek do zera wprowadziłby fałszywą informację o zmienności. Wykres ten stanowi ostateczne uzasadnienie dla konieczności przeprowadzenia czyszczenia danych (usunięcia anomalii i interpolacji) w kolejnym rozdziale raportu.
+
+
+### Analiza rozkładu sezonowego według kwartałow
+Próba analizy sezonowości za pomocą wykresów pudełkowych (boxplot) zakończyła się niepowodzeniem ze względu na krytyczne zaburzenie skali wykresu przez wartości odstające.
+
+```{r Boxplot sezonowy kod, echo=FALSE}
+p3 <- ggplot(data, aes(x = Q_num, y = Production, fill = Q_num)) +
+  geom_boxplot(outlier.colour = "red", outlier.shape = 8, outlier.size = 3, na.rm=TRUE) +
+  labs(title = "Rozkład produkcji w zależności od kwartału",
+       subtitle = "Analiza sezonowości i wariancji",
+       x = "Kwartał", y = "Produkcja [Ml]") +
+  theme_minimal() +
+  theme(legend.position = "none")
+
+```
+
+```{r Boxplot sezonowy}
+print(p3)
+```
+
+Zamiast oczekiwanych "pudełek" obrazujących rozstęp międzykwartylowy (IQR) i medianę dla poszczególnych kwartałów, obserwujemy spłaszczone do poziomu linie. Jest to efekt kompresji poprawnych danych, spowodowany koniecznością objęcia na wykresie ekstremalnego zakresu wartości (od 0 do ponad 11 000). Cała przestrzeń wizualna została zdominowana przez dwa skrajne oznaczone czerwonymi gwiazdkami punkty.
+
+W obecnym stanie danych weryfikacja hipotezy o sezonowości, klasyfikacja, czy predykcja jest niemożliwa. Wykres stanowi ostateczny dowód na to, że preprocessing jest krokiem nieuniknionym i musi zostać wykonany przed jakąkolwiek dalszą analizą merytoryczną.
+
+
+# Przygotowanie danych (Data preparation)
+Etap przygotowania danych ma na celu przekształcenie surowego zbioru, obarczonego zdiagnozowanymi w fazie eksploracji błędami, w spójny statystycznie materiał badawczy. Zgodnie z metodyką CRISP-DM oraz wnioskami z analizy jakości danych, proces ten podzielono na następujące kroki:
+
+- **Eliminacja błędów grubych (Data Cleaning)**: Usunięcie wartości niemożliwych z punktu widzenia domeny (wartości zerowe oraz ekstremalne anomalie), traktując je jako braki danych.
+
+- **Imputacja braków danych**: Uzupełnienie powstałych luk w szeregu czasowym. Ze względu na potwierdzone występowanie trendu i sezonowości, zastosowana zostanie metoda interpolacji (`na_interpolation`), która lepiej odtwarza dynamikę zjawiska niż proste zastępowanie średnią globalną.
+
+- **Post-processing analysis**: Ponowna ocena statystyk opisowych i wizualizacja rozkładów w celu potwierdzenia skuteczności podjętych działań.
+
+## Utworzenie nowej ramki danych 
+
+```{r utworzenie data clean}
+data_clean <- data
+```
+Przed przystąpieniem do jakichkolwiek modyfikacji utworzono kopię roboczą oryginalnego zbioru danych. Praktyka ta pozwala na zachowanie nienaruszonej wersji pierwotnej do celów referencyjnych oraz umożliwia weryfikację poprawności procesu czyszczenia poprzez późniejszą analizę porównawczą.
+
+
+## Usuwanie błedów grubych i anomalii
+```{r usuwanie bledow, echo=FALSE}
+data_clean <- data_clean %>%
+  mutate(Production = ifelse(Production <= 0 | Production > 1000, NA, Production))
+cat("Liczba braków danych (NA) po usunięciu błędów grubych:", sum(is.na(data_clean$Production)), "\n")
+```
+W pierwszej fazie przygotowania danych przystąpiono do usunięcia wartości zidentyfikowanych jako błędy pomiarowe lub ekstremalne anomalie, które mogłyby zaburzyć proces uczenia modelu. Wykorzystano funkcję warunkową, zastępując niepożądane obserwacje kodem braku danych (NA): Usunięte zostały obserwacje o wartości zero (lub mniejszej), uznając je za błędy zapisu, ponieważ w analizowanym okresie ciągła produkcja przemysłowa nie może wynosić zero. Przyjęto także próg odcięcia na poziomie 1000 jednostek. Wartości przekraczające tę granicę potraktowano jako odchylenia, które nie reprezentują typowej dynamiki procesu.
+
+
+## Weryfikacja outlierów
+
+Po wyeliminowaniu oczywistych błędów grubych, przystąpiono do weryfikacji statystycznej pozostałej części zbioru. Celem tego etapu jest sprawdzenie, czy w danych nie występują inne, mniej drastyczne anomalie, które odstają od naturalnego rozkładu zmiennej, ale mieszczą się w przyjętym wcześniej sztywnym limicie liczbowym.W tym celu wykorzystano regułę trzech odchyleń standardowych (3σ).
+
+```{r outliery, echo=FALSE}
+mean_prod <- mean(data_clean$Production, na.rm = TRUE)
+sd_prod   <- sd(data_clean$Production, na.rm = TRUE)
+
+upper_limit <- mean_prod + 3 * sd_prod
+lower_limit <- mean_prod - 3 * sd_prod
+
+cat("Granice 3-sigma:\n")
+cat("Dolna:", lower_limit, "\n")
+cat("Górna:", upper_limit, "\n")
+
+outliers_3sigma <- which((data_clean$Production > upper_limit | data_clean$Production < lower_limit) & !is.na(data_clean$Production))
+
+cat("Liczba dodatkowych outlierów wykrytych metodą 3-sigma:", length(outliers_3sigma), "\n")
+
+if(length(outliers_3sigma) > 0) {
+  data_clean$Production[outliers_3sigma] <- NA
+  cat("Zastąpiono wykryte anomalie wartością NA.\n")
+} else {
+  cat("Nie wykryto dodatkowych anomalii.\n")
+}
+```
+W celu ostatecznego potwierdzenia jakości danych po usunięciu błędów grubych, przeprowadzono badanie spójności statystycznej z wykorzystaniem kryterium trzech odchyleń standardowych. Na podstawie przeliczonych parametrów rozkładu wyznaczono teoretyczny obszar typowej zmienności procesu, którego granice ukształtowały się w przedziale od ok. 116.1 do 702.8 jednostek.
+
+Przeprowadzona analiza **nie wykazała obecności żadnych dodatkowych outlierów ** - obserwacji wykraczających poza wyznaczone granice normy. Zatem wstępna eliminacja wartości skrajnych (zerowych oraz przekraczających 1000) była wystarczająca i skutecznie usunęła kluczowe zaburzenia strukturalne. Pozostałe w zbiorze obserwacje mieszczą się w naturalnym przedziale wariancji dla badanego zjawiska, co pozwala uznać zbiór za statystycznie jednorodny i gotowy do przeprowadzenia procesu imputacji braków.
+
+## Wertyfikacja struktury danych
+
+Przed przystąpieniem do uzupełniania braków danych (powstałych w wyniku usunięcia błędów grubych oraz anomalii), niezbędne jest zbadanie wewnętrznej struktury szeregu czasowego. Celem tego etapu jest ustalenie, czy badane zjawisko wykazuje cechy trendu lub sezonowości, mimo występowania luk w ciągłości danych. Diagnoza ta jest kluczowa dla doboru odpowiedniej metody imputacji – proste metody statystyczne (takie jak zastępowanie średnią czy medianą) są nieadekwatne dla danych niestacjonarnych, gdyż prowadzą do zafałszowania wariancji i zniekształcenia naturalnej dynamiki procesu. W tym celu posłużono się funkcją autokorelacji (ACF) oraz autokorelacji cząstkowej (PACF), obliczonymi z pominięciem brakujących wartości (`na.pass`).
+
+```{r acfpacf, echo=FALSE}
+par(mfrow=c(2,1))
+acf(data_clean$Production, na.action = na.pass, main = "ACF", lag.max = 40)
+pacf(data_clean$Production, na.action = na.pass, main = "PACF", lag.max = 40)
+par(mfrow=c(1,1))
+
+
+```
+Na podstawie wygenerowanych korelogramów (dla danych z widocznymi brakami) sformułowano następujące obserwacje:
+
+- Funkcja autokorelacji charakteryzuje się powolnym, liniowym spadkiem wartości współczynników wraz ze wzrostem opóźnienia (lag). Jest to klasyczna sygnatura **szeregu niestacjonarnego posiadającego trend** deterministyczny. Dodatnie i istotne statystycznie korelacje dla wielu początkowych opóźnień wskazują, że wartości produkcji w danym okresie są silnie uzależnione od wartości z okresów poprzednich.
+
+- Na tle powolnego spadku funkcji ACF widoczny jest wyraźny, cykliczny wzorzec sinusoidalny. Lokalne maksima autokorelacji przypadają na opóźnienia będące wielokrotnością 4 (Lag 4, 8, 12...), co w przypadku danych kwartalnych stanowi dowód na **występowanie silnej sezonowości rocznej**. Oznacza to powtarzalność wzorców produkcji w analogicznych kwartałach kolejnych lat.
+
+- Funkcja autokorelacji cząstkowej wykazuje gwałtowne odcięcie po pierwszych opóźnieniach (istotny słupek dla Lag 1 oraz Lag 4). Potwierdza to autoregresyjną strukturę procesu, gdzie bieżąca obserwacja zależy bezpośrednio od niedawnej przeszłości oraz sezonowego odpowiednika z poprzedniego roku.
+
+Z posiadaną wiedzą odrzucone zostaje zastosowanie prostych metod imputacji, gdyż zastosowanie imputacji statycznej (np. wpisanie średniej globalnej w miejsce braków) jest bezzasadne, ponieważ zignorowałoby trend (zaniżając wartości w ostatnich latach) oraz sezonowość (wygładzając naturalne piki produkcyjne). Zatem w celu zachowania ciągłości trendu i struktury korelacyjnej, do uzupełnienia braków zostanie wykorzystana metoda interpolacji liniowej (zaimplementowana w funkcji `na_interpolation` z pakietu `imputeTS`). Metoda ta, łącząc sąsiadujące poprawne obserwacje, pozwala na estymację brakujących wartości w sposób spójny z lokalną dynamiką zmian, co jest optymalnym rozwiązaniem dla szeregów o takiej charakterystyce.
+
+## Imputacja braków danych
+
+Jak wiadomo z wstępnej analizy danych wejściwych znajdowały się w nich brak danych `NA`, oraz dwie wartości odstające, których eliminacja spowodowała powstanie kolejnych braków w naszej ramce. Aby te braki uzupełnić i mieć spójny oraz ciągły szereg czasowy należy dokonać imputacji danych. 
+
+Poniższa wizualizacja (Lokalizacja braków danych) obrazuje rozmieszczenie brakujących obserwacji w czasie. Widoczne luki (oznaczone pionowymi czerwonymi pasami) stanowią istotne przerwy w trendzie wzrostowym, uniemożliwiając bezpośrednie zastosowanie modeli autoregresyjnych, które wymagają kompletności szeregu czasowego.
+
+```{r wizualizacja szeregu , echo = FALSE}
+p_missing <- ggplot_na_distribution(data_clean$Production, 
+                                    title = "Lokalizacja braków danych (NA)")
+print(p_missing)
+```
+
+W celu przywrócenia ciągłości zbioru zastosowano metodę interpolacji liniowej (funkcja `na_interpolation` z pakietu `imputeTS`). Algorytm ten estymuje brakujące wartości poprzez wyznaczenie linii prostej pomiędzy sąsiadującymi, poprawnymi obserwacjami, co pozwala na płynne "zszycie" przerwanych fragmentów szeregu
+
+```{r imputacja}
+data_clean_imputed <- data_clean 
+data_clean_imputed$Production <- na_interpolation(data_clean$Production, option = "linear")
+```
+
+Wizualizacja oczyszczonych, imputowanych danych:
+```{r wizualizacja po imputacji, echo=FALSE}
+p_imputed <- ggplot_na_imputations(data_clean$Production, data_clean_imputed$Production,
+                                   title = "Wizualizacja uzupełnionych danych")
+print(p_imputed)
+```
+
+Teraz wynik został zapisany do ramki `data_clean`
+```{r clean, echo=FALSE}
+data_clean$Production <- data_clean_imputed$Production
+
+cat("Liczba braków po imputacji:", sum(is.na(data_clean$Production)), "\n")
+
+ts_clean <- ts(data_clean$Production, start = c(min(data_clean$Year), 1), frequency = 4)
+```
+
+Analiza wykresu weryfikacyjnego potwierdza poprawność dobranej metody. Wartości imputowane (oznaczone kolorem czerwonym) harmonijnie wpisują się w lokalny przebieg zmienności procesu:
+
+- Punkty te nie generują sztucznych "skoków" ani załamań trendu.
+
+- Zachowana została amplituda wahań sezonowych charakterystyczna dla sąsiednich okresów.
+
+Uzyskany w ten sposób zbiór danych jest kompletny, pozbawiony braków oraz anomalii, a także zachowuje naturalną dynamikę zjawiska, stanowiąc solidną podstawę do dalszego modelowania i wnioskowania statystycznego.
+
+##  Ocena transformacji w celu poprawy własności stacjonarnych
+
+Ostatnim etapem przygotowania danych jest weryfikacja wpływu przekształceń matematycznych na właściwości szeregu czasowego. Modele statystyczne, w szczególności regresja liniowa oraz modele klasy ARIMA, stawiają określone wymagania co do danych wejściowych, takie jak normalność rozkładu reszt, czy stacjonarność.
+
+
+### Utworzenie zmiennych przekształconych
+```{r testy transformacji}
+data_trans <- data_clean %>%
+  mutate(
+    Production_Log = log(Production),
+    Production_Diff = c(NA, diff(Production)), 
+    Production_Scaled = as.numeric(scale(Production))
+  )
+```
+
+### Weryfikacja normalności rozkładu i ocena zasadności transformacji
+
+W celu obiektywizacji oceny wizualnej przeprowadzono formalny test statystyczny normalności rozkładu Shapiro-Wilka.
+
+
+
+```{r testy i skosnosci, echo=FALSE}
+summary(data_clean$Production)
+cat("Skośność (Skewness):", skewness(data_clean$Production), "\n")
+cat("Kurtoza (Kurtosis):", kurtosis(data_clean$Production), "\n")
+shapiro.test(data_clean$Production)
+```
+
+W celu obiektywizacji oceny wizualnej przeprowadzono formalny test statystyczny normalności rozkładu Shapiro-Wilka. Postawiono następujące hipotezy:
+
+ - H0: Rozkład badanej cechy ma charakter normalny.
+
+ - H1: Rozkład badanej cechy różni się istotnie od normalnego.
+
+Uzyskana wartość prawdopodobieństwa testowego z testu Shapiro-Wilka (p-value=0.001125) jest niższa od przyjętego poziomu istotności α=0.05, co daje podstawy do odrzucenia hipotezy zerowej. Oznacza to, że rozkład zmiennej Production **nie jest idealnie normalny** w sensie ścisłym.
+
+Analizując jednak parametry kształtu, należy zauważyć, że brak normalności nie wynika tu ze skośności (która wynosi ok. −0.17, co oznacza niemal idealną symetrię), lecz z platykurtozy (kurtoza ok. 2.21). Rozkład jest bardziej płaski niż krzywa Gaussa, co jest naturalną konsekwencją sezonowości danych (wartości nie skupiają się wokół średniej, lecz są rozproszone między sezonowymi minimami a maksimami).
+
+### Funkcja pomocnicza wyliczająca liczbę binów zgodnie z regułą Freedmana-Diaconisa
+```{r}
+fd_binwidth <- function(x) {
+  x <- x[is.finite(x)]
+  2 * IQR(x) / length(x)^(1/3)
+}
+```
+
+W celu weryfikacji, czy możliwe jest przybliżenie rozkładu do normalnego, przeprowadzono eksperymentalną transformację logarytmiczną. Poniższy wykres prezentuje zestawienie histogramów dla danych surowych (po imputacji) oraz danych zlogarytmowanych.
+
+```{r histogramy, echo=FALSE}
+p_hist_orig <- ggplot(data_trans, aes(x = Production)) +
+  geom_histogram(
+    binwidth = fd_binwidth(data_trans$Production),
+    fill = "navy",
+    color = "black"
+  ) +
+  labs(
+    title = "Oryginalne dane",
+    x = "Produkcja",
+    y = "Liczebność"
+  ) +
+  theme_minimal()
+
+p_hist_log <- ggplot(data_trans, aes(x = Production_Log)) +
+  geom_histogram(
+    binwidth = fd_binwidth(data_trans$Production_Log),
+    fill = "skyblue",
+    color = "black"
+  ) +
+  labs(
+    title = "Dane logarytmowane",
+    x = "Log(Produkcja)",
+    y = "Liczebność"
+  ) +
+  theme_minimal()
+
+grid.arrange(p_hist_orig, p_hist_log, ncol = 2)
+
+```
+
+Analiza wizualna jednoznacznie wskazuje, że transformacja logarytmiczna jest w tym przypadku niezasadna i przynosi efekt odwrotny do zamierzonego.
+
+Dane oryginalne wykazują wysoką symetrię. Mimo spłaszczenia, dane są w miarę równomiernie rozłożone wokół centrum.
+
+Dane zlogarytmowane, ponieważ logarytm naturalny silniej kompresuje wartości wysokie niż niskie, zastosowanie go na danych symetrycznych spowodowało przesunięcie rozkładu i powstanie silnej asymetrii lewostronnej (długi lewy ogon).
+
+Ze względu na pogorszenie właściwości rozkładu po zlogarytmowaniu, odstąpiono od tej transformacji. Do dalszego modelowania wykorzystane zostaną dane w oryginalnej skali.
+
+
+## Eliminacja trendu i badanie stacjonarności (Różnicowanie)
+
+
+Wcześniejsza analiza strukturalna wykazała istnienie trendu wzrostowego w produkcji piwa. W celu sprowadzenia szeregu czasowego do postaci stacjonarnej (o stałej wartości oczekiwanej), przetestowano transformację poprzez różnicowanie pierwszego rzędu: $$
+\nabla y_t = y_t - y_{t-1}
+$$
+
+Poniżej przedstawiono porównanie przebiegu szeregu czasowego w postaci oryginalnej oraz po zastosowaniu różnicowania pierwszego rzędu. Dodatkowo zaprezentowano funkcje autokorelacji (ACF) dla obu wariantów szeregu, co umożliwia ocenę wpływu operacji różnicowania na własności stochastyczne danych.
+
+
+```{r elim trend, echo=FALSE}
+data_diff <- data_clean %>%
+  mutate(Production_Diff = c(NA, diff(Production)))
+
+p_trend_orig <- ggplot(data_diff, aes(x = 1:nrow(data_diff), y = Production)) +
+  geom_line(color = "darkblue") +
+  labs(title = "Szereg Oryginalny (Niestacjonarny)", 
+       subtitle = "Widoczny wyraźny trend wzrostowy",
+       x = "Czas (Indeks)", y = "Produkcja [Ml]") + theme_minimal()
+
+p_trend_diff <- ggplot(data_diff, aes(x = 1:nrow(data_diff), y = Production_Diff)) +
+  geom_line(color = "darkred") +
+  geom_hline(yintercept = 0, linetype="dashed", color="black") +
+  labs(title = "Szereg Różnicowany (Stacjonarny w średniej)", 
+       subtitle = "Oscylacja wokół zera",
+       x = "Czas (Indeks)", y = "Zmiana Produkcji") + theme_minimal()
+
+
+grid.arrange(p_trend_orig, p_trend_diff, ncol = 1)
+
+acf(data_diff$Production_Diff, na.action = na.pass, 
+    main = "Funkcja ACF dla danych różnicowanych")
+```
+
+
+Na wykresie szeregu pierwotnego widać wyraźny trend wzrostowy oraz regularne wahania kwartalne. Oznacza to, że średnia procesu zmienia się w czasie, więc szereg nie spełnia założenia stacjonarności w średniej.
+
+Po różnicowaniu pierwszego rzędu trend został skutecznie usunięty - wartości oscylują wokół zera, co wskazuje, że uzyskano stacjonarność w średniej. Jednocześnie amplituda wahań nie jest idealnie stała, a okresowość nadal jest widoczna.
+
+ACF dla szeregu po różnicowaniu pokazuje bardzo silne piki w opóźnieniach 4, 8, 12, 16, 20, czyli wielokrotnościach 4. To jest typowy sygnał, że mimo usunięcia trendu nadal występuje silna sezonowość kwartalna (okres 
+s=4). Innymi słowy: różnicowanie 1. rzędu usunęło trend, ale nie usunęło sezonowości.
+
+
+Podsumowując, różnicowanie pierwszego rzędu skutecznie usuwa trend i stabilizuje średnią szeregu, jednak analiza ACF wskazuje na utrzymującą się silną sezonowość kwartalną (piki dla lagów 4k). W dalszym modelowaniu prognoz konieczne jest zatem uwzględnienie sezonowości - poprzez różnicowanie sezonowe (s=4) lub jawne komponenty sezonowe w modelu.
+
+
+# Zaawansowana Eksploracyjna Analiza Danych (EDA)
+
+Po etapie czyszczenia i przygotowania danych, przystąpiono do właściwej, pogłębionej analizy eksploracyjnej (Exploratory Data Analysis). Celem tej sekcji jest szczegółowe zrozumienie wewnętrznej struktury badanego szeregu czasowego Beer Production, co stanowi fundament dla późniejszego doboru metod modelowania.
+
+W przeciwieństwie do wstępnej eksploracji, której zadaniem była identyfikacja błędów, obecna faza koncentruje się na:
+
+- **Kwantyfikacji trendu i sezonowości**: Nie tylko stwierdzeniu ich istnienia, ale ocenie ich siły i charakteru (addytywny vs multiplikatywny).
+- **Badaniu stabilności procesu**: Weryfikacji, czy trend produkcji był jednolity w całym badanym okresie, czy też ulegał załamaniom strukturalnym (testy stabilności).
+- **Diagnozie stacjonarności**: Ocenie struktury autokorelacji.
+
+Analiza została podzielona na dedykowane obszary badawcze, obejmujące wizualizację rozkładów, dekompozycję sygnału oraz weryfikację hipotez statystycznych.
+
+
+## Analiza rozkładu i charakterystyki ogólnej zmiennej
+
+Początkowym etapem zaawansowanej eksploracji jest ocena globalnego rozkładu zmiennej Production po procesie czyszczenia i imputacji. Analiza ta ma na celu zweryfikowanie, w jaki sposób wartości grupują się wokół miar centralnych oraz jak silna jest dyspersja danych.
+
+W tym celu wykorzystano dwa uzupełniające się narzędzia wizualizacji takie jak **histogram** z krzywą gęstości jądrowej (Kernel Density Estimation), który pozwala ocenić ogólny kształt rozkładu, jego symetrię oraz zgodność z krzywą normalną oraz **violin plot** stanowiący połączenie wykresu pudełkowego (boxplot) z wykresem gęstości. Umożliwia on analizę rozkładu wartości w podziale na kwartały, co pozwala na wstępną identyfikację różnic w wariancji i kształcie rozkładu pomiędzy poszczególnymi sezonami.
+
+Statystyki opisowe danych:
+
+```{r stats desc, echo=FALSE}
+stats_desc <- data_clean %>%
+  summarise(
+    Min = min(Production),
+    Q1 = quantile(Production, 0.25),
+    Mediana = median(Production),
+    Srednia = mean(Production),
+    Q3 = quantile(Production, 0.75),
+    Max = max(Production),
+    Odch_Std = sd(Production),
+    Zmiennosc_CV = (sd(Production) / mean(Production)) * 100, 
+    Skosnosc = skewness(Production),
+    Kurtoza = kurtosis(Production)
+
+  )
+    
+stats_desc
+```
+
+Histogram:
+
+```{r, histogram, echo = FALSE}
+bw_fd <- fd_binwidth(data_clean$Production)
+common_theme <- theme_minimal(base_size = 16) +
+  theme(
+    plot.title = element_text(face = "bold", size = 18),
+    plot.subtitle = element_text(size = 13),
+    axis.title = element_text(face = "bold"),
+    axis.text = element_text(size = 12),
+    legend.text = element_text(size = 12)
+  )
+
+p_hist <- ggplot(data_clean, aes(x = Production)) +
+  geom_histogram(
+    aes(y = after_stat(density), fill = "Histogram"),
+    binwidth = bw_fd,
+    alpha = 0.55,
+    color = NA
+  ) +
+  geom_density(
+    aes(color = "Gęstość"),
+    linewidth = 1.3
+  ) +
+  geom_vline(
+    aes(xintercept = mean(Production), linetype = "Średnia"),
+    linewidth = 1
+  ) +
+  scale_fill_manual(values = c("Histogram" = "#4C72B0")) +
+  scale_color_manual(values = c("Gęstość" = "#C44E52")) +
+  scale_linetype_manual(values = c("Średnia" = "dashed")) +
+  labs(
+    title = "Globalny rozkład produkcji",
+    x = "Produkcja [Ml]",
+    y = "Gęstość"
+  ) +
+  common_theme +
+  theme(
+    legend.position = "top",
+    legend.title = element_blank(),
+    legend.key = element_blank(),
+    panel.grid.minor = element_blank()
+  )
+
+p_hist
+
+
+```
+
+Violin plot:
+
+```{r, violin plot, echo = FALSE}
+p_violin <- ggplot(data_clean, aes(x = Q_num, y = Production, fill = Q_num)) +
+  geom_violin(
+    trim = FALSE,
+    alpha = 0.65,
+    color = NA
+  ) +
+  geom_boxplot(
+    width = 0.12,
+    fill = "white",
+    outlier.shape = NA,
+    linewidth = 0.6
+  ) +
+  labs(
+    title = "Rozkład produkcji wg kwartałów",
+    subtitle = "Kształt rozkładu i zmienność sezonowa",
+    x = "Kwartał",
+    y = "Produkcja [Ml]"
+  ) +
+  common_theme +
+  theme(
+    legend.position = "none",
+    panel.grid.minor = element_blank()
+  )
+
+p_violin
+
+```
+
+Boxplot kwartalny:
+
+```{r boxplot, echo=FALSE}
+p_box <- ggplot(data_clean, aes(x = Q_num, y = Production, fill = Q_num)) +
+  stat_boxplot(
+    geom = "errorbar",
+    width = 0.25,
+    linewidth = 0.7
+  ) +
+  geom_boxplot(
+    alpha = 0.75,
+    outlier.size = 2
+  ) +
+  stat_summary(
+    fun = mean,
+    geom = "point",
+    shape = 18,
+    size = 4,
+    color = "#C44E52"
+  ) +
+  labs(
+    title = "Statystyki produkcji wg kwartałów",
+    subtitle = "Mediana (linia) oraz średnia (romb)",
+    x = "Kwartał",
+    y = "Produkcja [Ml]"
+  ) +
+  common_theme +
+  theme(
+    legend.position = "none",
+    panel.grid.minor = element_blank()
+  )
+
+p_box
+
+```
+
+Test normalności:
+
+```{r, shapiro, echo=FALSE}
+shapiro_res <- shapiro.test(data_clean$Production)
+
+ks_res <- ks.test(data_clean$Production, "pnorm", 
+                  mean(data_clean$Production), 
+                  sd(data_clean$Production))
+
+
+normality_tests <- data.frame(
+  Test = c("Shapiro-Wilk", "Kolmogorov-Smirnov"),
+  Statystyka = c(round(shapiro_res$statistic, 4), round(ks_res$statistic, 4)),
+  P_Value = c(format.pval(shapiro_res$p.value, digits = 4), 
+              format.pval(ks_res$p.value, digits = 4)),
+  Wniosek = c(ifelse(shapiro_res$p.value < 0.05, "Brak normalności", "Rozkład normalny"),
+              ifelse(ks_res$p.value < 0.05, "Brak normalności", "Rozkład normalny"))
+)
+
+print(normality_tests)
+```
+
+Przeprowadzona analiza statystyczna oraz wizualna zbioru danych Beer Production po procesie imputacji pozwala na sformułowanie kluczowych wniosków dotyczących natury badanego zjawiska.
+
+Globalna charakterystyka rozkładu i testy normalności Analiza wykresu Globalny rozkład produkcji (histogram z naniesioną gęstością) wskazuje, że rozkład zmiennej nie przyjmuje idealnej formy krzywej dzwonowej Gaussa. Obserwuje się spłaszczenie wierzchołka, co znajduje potwierdzenie w parametrze kurtozy wynoszącym 2.21. Wartość ta, będąca poniżej poziomu referencyjnego dla rozkładu normalnego (3.0), wskazuje na platykurtyczny charakter zbioru. Oznacza to, że dane są silniej rozproszone wokół średniej niż w modelu idealnym, co jest bezpośrednią konsekwencją występowania silnej zmienności sezonowej - obserwacje rozciągają się pomiędzy niskimi wartościami sezonu zimowego a wysokimi sezonu letniego, rzadziej kumulując się wokół średniej globalnej wynoszącej 408.7 Ml.
+
+Mimo to, zbiór wykazuje wysoką symetrię. Współczynnik skośności (Skewness) osiągnął wartość -0.175, co oznacza niemal idealną równowagę pomiędzy lewą a prawą stroną rozkładu. Jest to znacząca poprawa względem surowych danych (gdzie skośność wynosiła ok. 12.0) i potwierdza skuteczność usunięcia anomalii.
+
+Weryfikacja formalna za pomocą testów statystycznych daje niejednoznaczny obraz, typowy dla danych o silnej strukturze sezonowej:
+
+- Test Shapiro-Wilka (W=0.9677, p=0.001) odrzuca hipotezę o normalności (α=0.05), wykrywając istotne statystycznie spłaszczenie rozkładu.
+
+- Test Kołmogorowa-Smirnowa (D=0.1012, p=0.085) nie dał podstaw do odrzucenia hipotezy zerowej, natomiast wynik należy interpretować ostrożnie, ponieważ dane zawierają powtórzenia wartości, co narusza założenia testu.
+
+Rozbieżność ta sugeruje, że choć rozkład nie jest normalny głównie przez kurtozę, to odchylenie to nie jest krytyczne, a dane zachowują aproksymację rozkładu symetrycznego.
+
+Analiza sezonowości i zmienności wewnątrzkwartalnej Szczegółowy wgląd w strukturę danych zapewniają wykresy Gęstość wg Kwartałów (Violin) oraz Statystyki wg Kwartałów (Boxplot). Ujawniają one wyraźny, **cykliczny wzorzec produkcyjny**:
+
+- Najwyższe wolumeny produkcji (z medianą przekraczającą 500 Ml) odnotowywane są systematycznie w czwartym kwartale. Jest to okres letni na półkuli południowej (Australia), co naturalnie koreluje ze zwiększonym popytem na napoje chłodzące.
+
+- Najniższy poziom produkcji (mediana ok. 400 Ml) przypada na drugi kwartał (jesień/zima), co potwierdza fundamentalną zależność sektora od pór roku.
+
+- Na boxplotach nie zaobserwowano żadnych punktów wykraczających poza wąsy (brak outlierów). Świadczy to o wysokiej jakości danych po etapie czyszczenia.
+
+- Istotnym spostrzeżeniem jest różna wysokość pudełek (rozstęp międzykwartylowy IQR) i kształtów skrzypiec. W kwartale Q4 zmienność danych (rozrzut pionowy) jest wyraźnie większa niż w Q2. Sugeruje to, że w szczycie sezonu proces produkcyjny jest mniej stabilny lub – co bardziej prawdopodobne – amplituda sezonowa rośnie wraz z upływem lat, co jest cechą charakterystyczną dla szeregów multiplikatywnych.
+
+Podsumowując, zmienna Production charakteryzuje się rozkładem symetrycznym, lecz spłaszczonym, z silną, deterministyczną zmiennością sezonową, gdzie kwartał czwarty stanowi cykliczne maksimum procesu. Wysoki współczynnik zmienności (CV = 23.9%) potwierdza, że średnia arytmetyczna słabo oddaje naturę zjawiska, a dalsze modelowanie musi bezwzględnie uwzględniać komponent sezonowy.
+
+## Wizualizacja szeregu i dekompozycja strukturalna
+Kolejnym etapem analizy jest zbadanie dynamiki zmian zmiennej w czasie (Time Domain Analysis). W tym celu przeprowadzono dekompozycję szeregu czasowego, której zadaniem jest wyodrębnienie trzech fundamentalnych składowych procesu:
+
+- Długookresowego kierunku zmian (wzrostu lub spadku).
+- Regularnych, cyklicznych wahań powtarzających się w okresach rocznych.
+- Składnika losowego (resztek), reprezentującego nieregularne zakłócenia po usunięciu trendu i sezonowości.
+
+Biorąc pod uwagę wcześniejsze obserwacje (rosnąca wariancja w Q4 na wykresach pudełkowych), do analizy przyjęto założenie o multiplikatywnym charakterze szeregu. Oznacza to, że amplituda wahań sezonowych jest proporcjonalna do poziomu trendu $$Y_t = T_t * S_t * R_t$$, a nie stała, jak w modelu addytywnym.
+
+```{r analiza trendu, echo=FALSE}
+data_trend <- data_clean %>%
+  mutate(Time_Index = 1:n())
+
+p_trend_analysis <- ggplot(
+  data_trend,
+  aes(x = Year + (as.numeric(str_sub(Q_num, 2, 2)) - 1) / 4,
+      y = Production)
+) +
+  geom_line(color = "darkgrey", linewidth = 0.8) +
+  geom_point(size = 1, color = "black") +
+
+  geom_smooth(
+    method = "lm",
+    formula = y ~ x,
+    color = "red",
+    se = FALSE,
+    linewidth = 1,
+    linetype = "dashed"
+  ) +
+
+  geom_smooth(
+    method = "loess",
+    formula = y ~ x,
+    color = "blue",
+    se = FALSE,
+    linewidth = 1
+  ) +
+
+  labs(
+    title = "Analiza charakteru trendu",
+    subtitle = "Porównanie trendu liniowego (czerwony) i lokalnego LOESS (niebieski)",
+    x = "Czas",
+    y = "Produkcja [Ml]"
+  ) +
+  theme_minimal(base_size = 14)
+
+p_trend_analysis
+
+```
+
+Wizualne zestawienieglobalnego trendu liniowego z estymacją lokalną pozwala na zidentyfikowanie istotnych cech strukturalnych procesu:
+
+- Model liniowy poprawnie identyfikuje ogólną, długoterminową tendencję wzrostową zmiennej Production. Jednakże, jego sztywna struktura nie pozwala na adekwatne odwzorowanie zmiennej dynamiki procesu w czasie. Widoczne jest systematyczne niedopasowanie: model liniowy niedoszacowuje wartości w okresie szczytowym (lata 70.) oraz przeszacowuje je w ostatniej dekadzie.
+
+- Analiza krzywej LOESS ujawnia, że trend nie jest jednorodny. Wyraźnie wyodrębnić można dwie fazy rozwoju rynku:
+
+     - Faza I (1956 – ok. 1980): Charakteryzuje się wysokim tempem wzrostu (duże nachylenie krzywej). Jest to okres dynamicznej ekspansji produkcji, gdzie przyrosty rok do roku były znaczące.
+
+     - Faza II (po 1980): Następuje wyraźne przełamanie trendu i wejście w fazę nasycenia (stabilizacji). Dynamika wzrostu drastycznie spada, a krzywa LOESS ulega wypłaszczeniu, oscylując wokół stałego poziomu lub wykazując jedynie minimalne tendencje wzrostowe.
+
+- Obserwowana niejednorodność sugeruje, że zastosowanie prostej regresji liniowej na całym horyzoncie czasowym obarczone będzie znacznym błędem w okresie testowym (końcówka zbioru). Aby zachować precyzję predykcji, konieczne będzie zastosowanie modeli uwzględniających nieliniowość trendu lub podział szeregu na podokresy w oparciu o wykryte punkty strukturalne.
+
+
+```{r dekomp multi, echo = FALSE}
+decomp_mult <- decompose(ts_clean, type = "multiplicative")
+
+decomp_df <- data.frame(
+  Time = as.numeric(time(ts_clean)),
+  Original = as.numeric(ts_clean),
+  Trend = as.numeric(decomp_mult$trend),
+  Seasonal = as.numeric(decomp_mult$seasonal),
+  Random = as.numeric(decomp_mult$random)
+)
+
+p1 <- ggplot(decomp_df, aes(x=Time, y=Original)) + geom_line() + 
+  labs(title="Dekompozycja Multiplikatywna", y="Oryginał") + theme_minimal() + theme(axis.title.x=element_blank())
+
+p2 <- ggplot(decomp_df, aes(x=Time, y=Trend)) + geom_line(color="blue",na.rm = TRUE) + 
+  labs(y="Trend") + theme_minimal() + theme(axis.title.x=element_blank())
+
+p3 <- ggplot(decomp_df, aes(x=Time, y=Seasonal)) + geom_line(color="darkgreen",na.rm = TRUE) + 
+  labs(y="Sezonowość") + theme_minimal() + theme(axis.title.x=element_blank())
+
+p4 <- ggplot(decomp_df, aes(x=Time, y=Random)) + geom_line(color="grey",na.rm = TRUE) + 
+  geom_hline(yintercept = 1, linetype="dashed", color="red") +
+  labs(y="Reszty (Losowe)", x="Czas") + theme_minimal()
+
+grid.arrange(p1, p2, p3, p4, ncol=1)
+
+```
+
+_Zastosowana klasyczna dekompozycja multiplikatywna opiera się na estymacji trendu za pomocą średniej ruchomej, co uniemożliwia wyznaczenie wartości trendu dla pierwszych i ostatnich obserwacji szeregu. W konsekwencji w analizie wykresów pominięto te obserwacje, przy czym braki te mają charakter algorytmiczny i nie wynikają z jakości danych wejściowych._
+
+Przeprowadzona dekompozycja multiplikatywna pozwoliła na wyizolowanie i niezależną ocenę składowych procesu produkcyjnego:
+
+- **Szereg oryginalny**: Przebieg zmiennej Production stanowi złożenie deterministycznego trendu oraz silnej składowej okresowej. Potwierdzono słuszność doboru modelu multiplikatywnego, gdyż amplituda wahań sezonowych (rozpiętość między lokalnym minimum a maksimum) nie jest stała, lecz skaluje się proporcjonalnie do poziomu trendu, co jest szczególnie widoczne w okresie wzrostowym (lata 1956–1975).
+
+- **Składowa trendu**: Wyizolowany sygnał trendu (oczyszczony z sezonowości i szumu) jednoznacznie obrazuje nieliniową dynamikę zjawiska. Widoczna jest ewolucja procesu od fazy dynamicznej ekspansji, przez punkt przegięcia w okolicach roku 1978, aż do fazy stabilizacji (nasycenia rynku), co stanowi przeciwwskazanie dla stosowania globalnych modeli liniowych bez segmentacji czasowej.
+
+- **Składowa sezonowa**: Wykres prezentuje sztywny, powtarzalny wzorzec fluktuacji o stałym okresie (T=4). Wskaźniki sezonowości oscylują wokół wartości 1.0, działając jako multiplikatory – kwartał Q4 systematycznie wzmacnia poziom produkcji (mnożnik > 1), podczas gdy Q2 działa jako czynnik tłumiący (mnożnik < 1), co potwierdza fundamentalny wpływ cyklu rocznego na badany proces.
+
+- **Składowa losowa**: Wykres reszt przedstawia szum biały pozostały po usunięciu trendu i sezonowości. Wartości oscylują wokół poziomu odniesienia 1.0 (oznaczonego linią przerywaną) bez wyraźnego wzorca, co sugeruje, że model dekompozycji poprawnie wychwycił główne zależności. Występowanie pojedynczych "szpilek" (odchyleń) wskazuje jedynie na lokalną zmienność stochastyczną, która nie mogła zostać wyjaśniona systematyką modelu.
+
+```{r season idx, echo=FALSE}
+cat("Indeksy sezonowe (średnie dla kwartałów):\n")
+print(tapply(decomp_mult$seasonal, cycle(ts_clean), mean))
+```
+
+Analiza wyznaczonych indeksów sezonowych (Seasonal Indices) dostarcza precyzyjnej, ilościowej miary cykliczności procesu, potwierdzając wcześniejsze obserwacje wizualne:
+
+- Czwarty kwartał jest okresem szczytowym, w którym produkcja przewyższa wyznaczony trend średnio o 17.1%. Potwierdza to hipotezę o silnym wpływie sezonu letniego na popyt.
+
+- Kwartały drugi i trzeci systematycznie obniżają poziom produkcji odpowiednio o 10.9% i 7.5% względem trendu.
+
+- Pierwszy kwartał stanowi okres przejściowy, w którym produkcja jest niemal równa wygładzonemu trendowi (+1.2%).
+
+Uzyskane wartości mnożników jednoznacznie wskazują, że pominięcie sezonowości w modelowaniu prowadziłoby do błędów prognozy sięgających niemal 20% w skali kwartału.
+
+Przeprowadzona w tym rozdziale dekompozycja strukturalna szeregu czasowego Beer Production pozwoliła na zidentyfikowanie fundamentalnych właściwości procesu, które determinują wybór przyszłych metod modelowania.
+Zmienna amplituda wahań sezonowych oraz analiza reszt potwierdzają, że model multiplikatywny (Y=T⋅S⋅R) lepiej opisuje dynamikę zjawiska niż model addytywny. Wykryto takżę istotną zmianę dynamiki wzrostu (nasycenie rynku) w drugiej połowie badanego okresu. Oznacza to, że prosta ekstrapolacja liniowa na podstawie całego zbioru historycznego jest obarczona wysokim ryzykiem błędu systematycznego. Po wyizolowaniu trendu oraz sezonowości, składnik resztowy (Random) wykazuje cechy losowości (szumu), co świadczy o tym, że większość informacji zawartych w danych została poprawnie wyjaśniona przez przyjęty model dekompozycji.
+
+Wykryta niestabilność trendu (widoczne wizualnie załamanie wzrostu) wymaga formalnej weryfikacji statystycznej. 
+
+## Szczegółowa analiza wzorców sezonowych (Seasonality Deep Dive)
+
+Wcześniejsza dekompozycja szeregu potwierdziła istnienie silnego komponentu sezonowego. Celem niniejszej sekcji jest pogłębiona diagnostyka cyklu rocznego, ukierunkowana na weryfikację stabilności wzorca sezonowego w czasie oraz formalne potwierdzenie istotności statystycznej różnic między kwartałami.
+
+W analizie wykorzystano takie podejscia jak nałożenie na siebie przebiegów produkcji z poszczególnych lat (wykres sezonowy) pozwala ocenić powtarzalność cyklu oraz wizualnie zweryfikować hipotezę o multiplikatywności widoczną na wykresie jako rozszerzanie się linii w latach o wyższej produkcji. Wykonana takżę została prezentacja danych w układzie współrzędnych biegunowych, co ułatwia identyfikację cyklicznych punktów zwrotnych procesu. Zwieńczeniem analizy jest nieparametryczn test Kruskala-Wallisa, stosowany do weryfikacji hipotezy o równości median w poszczególnych kwartałach. Wybór testu nieparametrycznego podyktowany jest niespełnieniem założenia o normalności rozkładu i jednorodności wariancji.
+
+```{r season line, echo=FALSE}
+p_season_line <- ggplot(
+  data_clean,
+  aes(x = Q_num, y = Production, group = Year, color = Year)
+) +
+  geom_line(alpha = 0.6, linewidth = 0.8) +
+  scale_color_viridis(option = "plasma", name = "Rok") +
+  labs(
+    title = "Ewolucja profilu sezonowego",
+    subtitle = "Przebieg produkcji w poszczególnych latach",
+    x = "Kwartał",
+    y = "Produkcja [Ml]"
+  ) +
+  theme_minimal(base_size = 14) +
+  theme(legend.position = "right")
+
+p_season_line
+```
+
+Analiza wizualna ewolucji profilu sezonowego dostarcza jednoznacznych dowodów na stabilność oraz multiplikatywny charakter cyklu produkcyjnego. Wykres liniowy, prezentujący przebieg produkcji w poszczególnych latach, ujawnia stały, powtarzalny wzorzec z wyraźnym minimum w drugim kwartale oraz dominującym pikiem w kwartale czwartym, co jest spójne dla całego badanego horyzontu czasowego. Kluczową obserwacją analityczną jest zjawisko „rozszerzania się” wiązki linii w okresach szczytowych w porównaniu do okresów o niższej produkcji. Widoczna, rosnąca rozpiętość między krzywymi z wczesnych i późnych lat w czwartym kwartale potwierdza, że amplituda wahań sezonowych nie jest stała, lecz skaluje się proporcjonalnie do rosnącego trendu, co ostatecznie legitymizuje wybór dekompozycji multiplikatywnej. 
+
+```{r biegunowy wykres, echo=FALSE}
+seasonal_means <- data_clean %>%
+  group_by(Q_num) %>%
+  summarise(Mean_Prod = mean(Production), .groups = "drop")
+
+p_season_polar <- ggplot(
+  data_clean,
+  aes(x = Q_num, y = Production, group = Year, color = Year)
+) +
+  geom_line(alpha = 0.35, linewidth = 0.7) +
+  geom_line(
+    data = seasonal_means,
+    aes(x = Q_num, y = Mean_Prod, group = 1),
+    color = "black",
+    linewidth = 2,
+    inherit.aes = FALSE
+  ) +
+  coord_polar() +
+  scale_color_viridis(
+    option = "plasma",
+    name = "Rok"
+  ) +
+  labs(
+    title = "Cykliczność produkcji (wykres biegunowy)",
+    subtitle = "czarna linia - średni cykl roczny",
+    x = NULL,
+    y = NULL
+  ) +
+  theme_minimal(base_size = 14) +
+  theme(
+    legend.position = "right",  
+    legend.key = element_blank(),
+    axis.text.y = element_blank(),
+    axis.ticks = element_blank()
+  )
+
+p_season_polar
+
+```
+
+Wizualizacja procesu w układzie współrzędnych biegunowych pozwala na geometryczną ocenę interakcji pomiędzy trendem a sezonowością, ujawniając spiralną strukturę trajektorii produkcji. Obserwowana promieniowa ekspansja kolejnych pętli wykresu – od barw ciemnych reprezentujących lata początkowe, ku jasnym odpowiadającym końcowi zbioru – stanowi intuicyjną reprezentację trendu wzrostowego, gdzie każdy kolejny cykl roczny zamyka się na wyższym poziomie produkcji niż poprzedni. Kształt krzywej uśrednionej (czarna linia) wykazuje wyraźną asymetrię względem środka układu, z silnym wyciągnięciem w kierunku czwartego kwartału, co obrazuje skalę amplitudy sezonowej. Niezwykle istotnym wnioskiem płynącym z tej wizualizacji jest potwierdzenie stabilności fazowej procesu – oś główna cyklu nie ulega rotacji w czasie, a wektor maksymalnej produkcji niezmiennie wskazuje na segment Q4, co dowodzi, że wzorzec sezonowy jest sztywny i deterministyczny, a nie pływający czy stochastyczny.
+
+Test statystyczny Kruskala-Wallisa:
+
+```{r test Kruskala-Wallisa, echo= FALSE}
+kruskal_res <- kruskal.test(Production ~ Q_num, data = data_clean)
+
+print(kruskal_res)
+```
+
+W celu statystycznej weryfikacji występowania różnic w poziomie produkcji pomiędzy poszczególnymi kwartałami zastosowano nieparametryczny test Kruskala–Wallisa. Wybór tej procedury był uzasadniony brakiem spełnienia założenia normalności rozkładu zmiennej Production, co zostało wykazane we wcześniejszym etapie analizy.
+
+Wynik testu (chi-squared = 31.304, df = 3, p-value = 7.335e-07) jednoznacznie wskazuje na istnienie istotnych statystycznie różnic pomiędzy co najmniej jednym z analizowanych kwartałów. Otrzymana wartość p jest znacznie mniejsza od przyjętego poziomu istotności (0.05), co prowadzi do odrzucenia hipotezy zerowej o jednorodności rozkładów produkcji w kolejnych kwartałach. Uzyskany wynik potwierdza, że poziom produkcji wykazuje wyraźne zróżnicowanie sezonowe w skali kwartalnej. Oznacza to, że rozkład wartości produkcji nie jest jednakowy w ciągu roku, a kwartał stanowi istotny czynnik różnicujący analizowaną zmienną. Test Kruskala–Wallisa nie wskazuje jednak, które konkretne pary kwartałów odpowiadają za obserwowane różnice, dlatego pełna identyfikacja ich struktury wymagałaby zastosowania procedur post-hoc.
+
+
+Podsumowując, przeprowadzona analiza eksploracyjna, wsparta wizualizacjami rozkładów oraz formalnym testem statystycznym, jednoznacznie potwierdziła obecność sezonowości w danych produkcyjnych. Zarówno obserwacje graficzne, jak i wynik testu Kruskala–Wallisa wskazują, że poziom produkcji istotnie zależy od kwartału. Otrzymane rezultaty uzasadniają dalszą analizę sezonową danych oraz uwzględnienie komponentu sezonowego w kolejnych etapach modelowania i wnioskowania.
+
+## Analiza struktury autokorelacji i weryfikacja stacjonarności
+
+Zastosowana klasyczna dekompozycja multiplikatywna opiera się na estymacji trendu za pomocą średniej ruchomej, co uniemożliwia wyznaczenie wartości trendu dla pierwszych i ostatnich obserwacji szeregu. W konsekwencji w analizie wykresów pominięto te obserwacje, przy czym braki te mają charakter algorytmiczny i nie wynikają z jakości danWarunkiem poprawnej analizy własności statystycznych szeregu czasowego jest ocena jego stacjonarności oraz struktury zależności czasowych. Szereg stacjonarny charakteryzuje się stałą wartością oczekiwaną i wariancją w czasie, a także funkcją autokorelacji zależną wyłącznie od opóźnienia czasowego (lag), a nie od momentu obserwacji.
+
+W celu identyfikacji zależności pomiędzy obserwacjami oraz formalnej oceny stacjonarności szeregu wykorzystano następujące narzędzia analizy:
+
+- Funkcję Autokorelacji (ACF) określającą stopień liniowej zależności pomiędzy wartością bieżącą szeregu a jego wartościami opóźnionymi o  k k okresów. Powolny zanik współczynników ACF jest typowym symptomem niestacjonarności, najczęściej związanej z obecnością trendu.
+
+- Funkcję Częściowej Autokorelacji (PACF) mierzącą bezpośredni wpływ opóźnienia k na wartość bieżącą po wyeliminowaniu wpływu opóźnień pośrednich. Analiza PACF umożliwia lepsze rozróżnienie struktury zależności krótkookresowych.
+
+- Testy pierwiastka jednostkowego:
+
+  - Test Rozszerzony Dickeya-Fullera (ADF): Weryfikujący hipotezę zerową o niestacjonarności (H0: występuje pierwiastek jednostkowy).
+  - Test KPSS (Kwiatkowski-Phillips-Schmidt-Shin): Test odwrotny, gdzie hipoteza zerowa zakłada stacjonarność szeregu.
+    
+Zastosowanie obu testów o przeciwnych hipotezach zerowych umożliwia wzajemną weryfikację otrzymanych wyników i zwiększa wiarygodność wniosków, szczególnie w przypadku szeregów o złożonej strukturze trendu lub sezonowości.
+
+```{r wizualizacja pacfacf, echo=FALSE}
+p_acf <- ggAcf(data_clean$Production, lag.max = 48) +
+  labs(title = "Funkcja Autokorelacji (ACF)") +
+  theme_minimal()
+
+p_pacf <- ggPacf(data_clean$Production, lag.max = 48) +
+  labs(title = "Częściowa Autokorelacja (PACF)",
+       subtitle = "Bezpośredni wpływ opóźnień") +
+  theme_minimal()
+
+
+grid.arrange(p_acf, p_pacf, ncol = 1)
+
+```
+
+Testy stacjonarnosci:
+
+```{r testy stacjonarnosci, echo=FALSE}
+# H0: Szereg jest NIESTACJONARNY (posiada pierwiastek jednostkowy)
+# H1: Szereg jest stacjonarny
+adf_res <- adf.test(data_clean$Production, alternative = "stationary")
+
+# H0: Szereg jest STACJONARNY
+# H1: Szereg jest niestacjonarny
+kpss_res <- kpss.test(data_clean$Production, null = "Trend")
+
+
+stationarity_results <- data.frame(
+  Test = c("ADF Test (H0: Niestacjonarny)", "KPSS Test (H0: Stacjonarny)"),
+  Statystyka = c(round(adf_res$statistic, 4), round(kpss_res$statistic, 4)),
+  P_Value = c(format.pval(adf_res$p.value, digits = 4), 
+              format.pval(kpss_res$p.value, digits = 4)),
+  Wniosek_Automatyczny = c(
+    ifelse(adf_res$p.value > 0.05, "Brak podstaw do odrzucenia H0 (Niestacjonarny)", "Szereg stacjonarny"),
+    ifelse(kpss_res$p.value < 0.05, "Odrzucenie H0 (Niestacjonarny)", "Szereg stacjonarny")
+  )
+)
+
+print(stationarity_results)
+
+```
+
+Wizualna inspekcja korelogramu ujawnia klasyczną sygnaturę procesu zdeterminowanego przez silny trend oraz sezonowość. Funkcja Autokorelacji (ACF) charakteryzuje się bardzo powolnym, liniowym wygasaniem współczynników korelacji, które nawet dla odległych przesunięć (lag > 40) pozostają istotnie statystycznie powyżej przedziału ufności. Taki przebieg funkcji ACF jest bezpośrednim dowodem na obecność pamięci długoterminowej procesu, czyli niestacjonarności w średniej. Równocześnie, na wykresie ACF widoczna jest wyraźna struktura falowa (cykliczne podbicia co 4 okresy), co potwierdza silną autokorelację sezonową. Wykres Częściowej Autokorelacji (PACF) wykazuje dominujący skok przy opóźnieniu k=1, po którym następuje gwałtowne odcięcie, co sugeruje, że po uwzględnieniu bezpośredniego sąsiedztwa, dalsze zależności mają charakter głównie sezonowy (widoczne istotne piki przy lagach będących wielokrotnością 4).
+
+Wnioski płynące z analizy graficznej znajdują bezsprzeczne potwierdzenie w formalnych testach pierwiastka jednostkowego. Test Rozszerzony Dickeya-Fullera (ADF) zwrócił statystykę testową na poziomie 0.5777 oraz wartość p-value=0.99. Tak wysoka wartość prawdopodobieństwa testowego (bliska jedności) oznacza całkowity brak podstaw do odrzucenia hipotezy zerowej o niestacjonarności szeregu. Wynik ten został dodatkowo zweryfikowany testem KPSS, gdzie przyjęto odwrotną hipotezę zerową (zakładającą stacjonarność). Uzyskana statystyka 0.6882 przy p-value=0.01 nakazuje odrzucenie hipotezy o stacjonarności nawet na rygorystycznym poziomie istotności α=0.01.
+
+Reasumując, szereg czasowy w swojej surowej postaci nie spełnia warunków stacjonarności wymaganych przez klasyczne modele ekonometryczne.
+
+## Analiza stabilności strukturalnej trendu
+
+Wizualna ocena składowej trendu sugerowała istnienie punktu zwrotnego, po którym dynamika wzrostu produkcji uległa wyhamowaniu. Aby uniknąć subiektywnego wyboru momentu podziału danych, zastosowano formalną procedurę mającą na celu identyfikację tzw. strukturalnego przełamania trendu (Structural Break).
+
+W analizie wykorzystano:
+
+- **Test statystyk F (Supremum F-Test)**: Procedura iteracyjna, która oblicza statystykę F dla każdego możliwego punktu podziału szeregu, poszukując momentu, w którym błąd modelu jest najmniejszy przy zastosowaniu dwóch oddzielnych regresji.
+
+- **Test Chowa**: Formalny test weryfikujący hipotezę zerową o stałości parametrów modelu w czasie (H0: brak załamania trendu) przeciwko hipotezie alternatywnej, że istnieją dwa różne reżimy wzrostu przed i po wyznaczonym punkcie.
+
+Wynik tej analizy będzie kluczowy dla decyzji o ewentualnej segmentacji danych lub wprowadzeniu zmiennych interwencyjnych do modeli predykcyjnych.
+
+
+Test statystyk F:
+
+```{r test F, echo = FALSE}
+ts_model_data <- data_clean %>%
+  mutate(Idx = 1:n())
+fs <- Fstats(Production ~ Idx, data = ts_model_data)
+
+supF_res <- sctest(fs, type = "supF")
+print(supF_res)
+```
+Przeprowadzony test Supremum F wykazał **silną niestabilność** parametrów modelu regresji (F = 119.11, p-value < 2.2e-16), co daje niepodważalne podstawy statystyczne do odrzucenia hipotezy zerowej o stałości trendu w całym badanym horyzoncie czasowym. Wynik ten formalnie uzasadnia konieczność segmentacji szeregu czasowego lub zastosowania modeli adaptacyjnych, gdyż jednolity model liniowy obarczony byłby krytycznym błędem systematycznym w fazie nasycenia rynku.
+
+Wykrycie punktu zmiany strukturalnej:
+
+```{r breakpoint, echo=FALSE}
+bp_test <- breakpoints(Production ~ Idx,
+                       data = ts_model_data,
+                       breaks = 1,
+                       h = 0.15)
+
+break_index <- bp_test$breakpoints[1]
+confint(bp_test)
+```
+
+Test Chow'a:
+
+```{r test chowa, echo = FALSE}
+chow_res <- sctest(
+  Production ~ Idx,
+  type = "Chow",
+  point = break_index,
+  data = ts_model_data
+)
+
+print(chow_res)
+```
+
+Wizualizacja załamania:
+
+```{r wizualizacja zalamania, echo=FALSE}
+ts_model_data$Regime <- ifelse(
+  ts_model_data$Idx <= break_index,
+  "Przed 1973",
+  "Po 1973"
+)
+
+ggplot(
+  ts_model_data,
+  aes(x = Year + (as.numeric(factor(Q_num)) - 1) / 4, y = Production)
+) +
+  geom_line(color = "grey80", linewidth = 0.5) +
+  geom_point(alpha = 0.4, size = 1) +
+
+  geom_smooth(
+    aes(color = Regime),
+    method = "lm",
+    se = TRUE,
+    linewidth = 1.5
+  ) +
+
+  geom_vline(
+    xintercept = ts_model_data$Year[break_index] +
+      (as.numeric(factor(ts_model_data$Q_num[break_index])) - 1) / 4,
+    linetype = "dashed",
+    color = "black",
+    linewidth = 1
+  ) +
+
+  scale_color_manual(
+    values = c("Przed 1973" = "#E41A1C", "Po 1973" = "#377EB8")
+  ) +
+
+  labs(
+    title = "Regresja segmentowa (Segmented Regression)",
+    subtitle = "Wizualne potwierdzenie wyniku testu Chowa (p-value < 2.2e-16)",
+    x = "Czas",
+    y = "Produkcja [Ml]",
+    color = "Reżim trendu"
+  ) +
+
+  theme_minimal(base_size = 14) +
+  theme(legend.position = "bottom")
+
+```
+
+Wizualizacja regresji segmentowej jednoznacznie potwierdza, że rok 1973 stanowił moment krytycznego załamania reżimu produkcyjnego. Wykres obrazuje radykalną zmianę struktury szeregu: po okresie dynamicznego wzrostu (reżim czerwony) nastąpiło gwałtowne wyhamowanie, a w kolejnych latach widoczna jest tendencja do stopniowego spadku produkcji (reżim niebieski). Rozdzielenie trendów na dwa niezależne procesy liniowe w pełni uzasadnia wynik testu Chowa i dowodzi braku stabilności strukturalnej w całym badanym horyzoncie.
+
+Podsumowanie podziału i jego statystyki:
+
+```{r podsumowanie podzialu, echo=FALSE}
+ts_model_data$Regime <- ifelse(ts_model_data$Idx <= break_index,
+                              "Faza 1",
+                              "Faza 2")
+
+lm_split <- lm(Production ~ Idx * Regime, data = ts_model_data)
+summary(lm_split)
+
+```
+
+Przeprowadzona weryfikacja statystyczna, oparta na teście Chowa oraz regresji segmentowej, ostatecznie potwierdza istnienie punktu zwrotnego w dynamice procesu w trzecim kwartale 1973 roku (obserwacja nr 71). Uzyskana wartość statystyki testowej F=59.555 przy prawdopodobieństwie granicznym p<2.2e-16 nakazuje bezwzględne odrzucenie hipotezy zerowej o stabilności parametrów, dowodząc, że różnica między trendami w obu wyróżnionych podokresach jest istotna statystycznie i wynika z trwałej zmiany uwarunkowań rynkowych.
+
+Zastosowanie modelu regresji z interakcją pozwoliło na precyzyjną kwantyfikację skali zmiany dynamiki wzrostu. W początkowej fazie ekspansji produkcja charakteryzowała się stabilnym wzrostem na poziomie 2.83 Ml na kwartał, jednak po punkcie zwrotnym nastąpiła drastyczna korekta nachylenia trendu, reprezentowana przez współczynnik interakcji wynoszący -3.28. W rezultacie, wypadkowe tempo zmian dla drugiej fazy przyjmuje wartość ujemną (ok. -0.45), co oznacza, że po roku 1973 rynek nie tylko wyhamował, ale przeszedł w stan stagnacji z lekką tendencją spadkową. Tak silna niejednorodność procesu dyskwalifikuje użycie globalnego trendu liniowego dla całego zbioru.
+
+
+## Kontekst rynkowy - zestawienie produkcji piwa z dostępnością do spożycia.
+Ostatnim etapem analizy eksploracyjnej jest osadzenie badanego szeregu czasowego w szerszym kontekście rynkowym. Z racji na ogranicząną do jednej wartości ilość informacji po głębszym przeszeszukaniu oficjalnych rząowych źródeł Australijskich udało uzyskać się dodatkowy, pokrywający się z tematyką zbiór danych, wnoszący nowe spojrzenie na sprawę. W tym celu zintegrowano zbiór danych produkcyjnych z zewnętrznym źródłem informacji: `Total_beer_available_for_consumption` (https://www.aihw.gov.au/reports/alcohol/alcohol-available-for-consumption-in-australia/contents/beer-available-for-consumption), zawierającym roczne dane o wolumenie piwa wprowadzonym do obrotu handlowego.
+
+Celem tego zestawienia jest:
+
+ - **Weryfikacja spójności**: Sprawdzenie korelacji między raportowaną produkcją a rynkową podażą.
+
+ - **Identyfikacja nadwyżek**: Ocena, czy cała produkcja trafia na rynek krajowy, czy też występują istotne różnice sugerujące eksport lub straty magazynowe.
+ 
+```{r dodatkowe dane}
+external_raw <- read_excel("Total_beer_available_for_consumption.xlsx")
+head(external_raw)
+```
+ 
+```{r, preprocesing - nadanie nazw kolumnom, echo = FALSE}
+market_data <- external_raw %>%
+  rename(Year = 1, 
+         Available_Thous_L = 2) %>% 
+  mutate(
+    Year = as.numeric(Year),
+    Available_Ml = as.numeric(Available_Thous_L) / 1000
+  ) %>%
+  select(Year, Available_Ml)
+
+```
+
+Dane spożycia z rządowej strony Australli są danymi empirycznymi o wysokiej jakości nie wymagających preprocessingu. W celu zestawienia ich na potrzerby EDA z głównym badanym zbiorem beer production wymagana jest agregacja danych produkcyjnych, ponieważ źródła Australijskie udostępniają dane jedynie w rozdzielczości rocznej.
+
+```{r agregacja, echo=FALSE}
+annual_production <- data_clean %>%
+  group_by(Year) %>%
+  summarise(
+    Total_Production_Ml = sum(Production, na.rm = TRUE),
+    n_quarters = n() #
+  ) %>%
+
+  filter(n_quarters == 4) %>%
+  select(-n_quarters)
+
+head(annual_production)
+```
+
+Po dokonaniu agregacji można ramki ze sobą połączyć:
+
+```{r polaczenie, echo=FALSE}
+comparison_df <- inner_join(annual_production, market_data, by = "Year") 
+
+comparison_df <- comparison_df %>%
+  mutate(Difference_Ml = Total_Production_Ml - Available_Ml,
+         Ratio = Total_Production_Ml / Available_Ml)
+cat("=-=-=-= ZESTAWIENIE DANYCH ROCZNYCH =-=-=-=\n")
+print(head(comparison_df))
+
+cat("=-=-=-= STATYSTYKI PORÓWNAWCZE =-=-=-=\n")
+summary(comparison_df)
+
+cor_val <- cor(comparison_df$Total_Production_Ml, comparison_df$Available_Ml)
+cat("Korelacja Pearsona (Produkcja vs Dostępność):", round(cor_val, 4), "\n")
+```
+**Analiza porównawcza wolumenów rynkowych:**
+
+Analiza statystyk opisowych zestawionych zbiorów danych wykazuje wysoką spójność bilansową pomiędzy procesami produkcyjnymi a rynkową dostępnością produktu. Średnia roczna produkcja w badanym okresie wyniosła 1634 Ml, co niemal w pełni pokrywa się ze średnim wolumenem dostępnym do konsumpcji (1602.9 Ml). Średnia różnica (Difference_Ml) na poziomie 31.59 Ml (przy medianie wynoszącej 25.83 Ml) wskazuje na marginalne odchylenia, które mogą wynikać z cykli magazynowania, strat technologicznych lub niewielkiej skali handlu zagranicznego. Wartość wskaźnika Ratio oscylująca wokół poziomu 0.98-1.06 (mediana 1.02) sugeruje, że zakłady produkcyjne utrzymują stabilną, niewielką nadwyżkę podaży nad bieżącą dostępnością rynkową, co jest zjawiskiem pożądanym z punktu widzenia bezpieczeństwa łańcucha dostaw. 
+
+**Weryfikacja współzależności trendów (Analiza korelacji):**
+
+Wysoki stopień dopasowania obu szeregów czasowych znajduje formalne potwierdzenie w statystyce korelacji Pearsona, która osiągnęła wartość 0.9953. Tak silna, dodatnia korelacja liniowa świadczy o tym, że decyzje produkcyjne w sektorze browarniczym są ściśle i niemal bezzwłocznie determinowane przez rzeczywisty popyt rynkowy oraz prognozowaną dostępność produktu do spożycia. Współczynnik korelacji niemalże osiągający poziom 1.00 legitymizuje wykorzystanie danych o produkcji jako wiarygodnego estymatora ogólnej kondycji rynku piwa. Z inżynierskiego punktu widzenia, tak wysoka zbieżność sygnałów z dwóch niezależnych źródeł (dane operacyjne produkcji vs. dane rynkowe konsumpcji) istotnie podnosi wiarygodność całego procesu badawczego i stanowi solidną podstawę do budowy modeli predykcyjnych w kolejnych etapach prac.
+
+
+```{r wizualizacja zestawienia, echo=FALSE}
+p_comparison_time <- ggplot(comparison_df, aes(x = Year)) +
+  geom_ribbon(
+    aes(ymin = Available_Ml, ymax = Total_Production_Ml),
+    fill = "grey80",
+    alpha = 0.5
+  ) +
+  geom_line(
+    aes(y = Total_Production_Ml, color = "Produkcja [Ml]"),
+    linewidth = 1.2
+  ) +
+  geom_point(
+    aes(y = Total_Production_Ml, color = "Produkcja [Ml]"),
+    size = 2
+  ) +
+  geom_line(
+    aes(y = Available_Ml, color = "Zasoby rynkowe [Ml]"),
+    linewidth = 1.2
+  ) +
+  geom_point(
+    aes(y = Available_Ml, color = "Zasoby rynkowe [Ml]"),
+    size = 2
+  ) +
+  scale_color_manual(
+    values = c(
+      "Produkcja [Ml]" = "#228B22",
+      "Zasoby rynkowe [Ml]" = "#00008B"
+    )
+  ) +
+  labs(
+    title = "Bilans rynkowy: Produkcja vs Dostępność",
+    subtitle = "Zaznaczony obszar reprezentuje roczną różnicę netto",
+    x = "Rok",
+    y = "Wolumen [Ml]",
+    color = "Legenda"
+  ) +
+
+  theme_minimal(base_size = 14) +
+  theme(legend.position = "bottom")
+
+p_comparison_time
+
+```
+
+Zestawienie rocznej produkcji z dostępnością piwa do spożycia w latach 1956–1994 potwierdza niemal idealną zbieżność strukturalną obu procesów, co przy korelacji r>0,99 dowodzi wysokiej efektywności planowania podaży względem realnego popytu. Stała obecność dodatniego bilansu (szary obszar) sugeruje celową strategię utrzymywania rezerw magazynowych lub stabilną aktywność eksportową, która skalowała się proporcjonalnie do wzrostu rynku. Wykres wyraźnie odzwierciedla przejście od fazy dynamicznej ekspansji do etapu nasycenia po 1980 roku, gdzie widoczna większa fluktuacja różnic netto wskazuje na wyższą wrażliwość produkcji na krótkookresowe wahania konsumpcji.
+
+Wizualizacja zależności:
+
+```{r wizualizacja korelacji, echo=FALSE}
+p_scatter <- ggplot(comparison_df, aes(x = Available_Ml, y = Total_Production_Ml)) +
+  geom_point(color = "darkred", size = 3, alpha = 0.6) +
+  geom_smooth(method = "lm", color = "black", linetype = "dashed", se = TRUE) +
+  labs(title = "Zależność: Produkcja vs Zasoby",
+       subtitle = paste("Korelacja Pearsona:", round(cor_val, 4)),
+       x = "Dostępność rynkowa [Ml]", y = "Produkcja [Ml]") +
+  theme_minimal(base_size = 14)
+p_scatter
+```
+Analiza wykresu zależności potwierdza niemal idealną zbieżność operacyjną produkcji z dostępnością rynkową, co dokumentuje współczynnik korelacji Pearsona na poziomie 0,9953. Tak silna liniowa współzależność dowodzi, że w przeważającym okresie badania podaż była precyzyjnie dostosowywana do chłonności rynku. Należy jednak zwrócić uwagę na istotne zjawisko wzrostu dyspersji (heteroskedastyczności) w końcowej fazie badanego procesu, widoczne jako wyraźne skupienie punktów odbiegających od linii regresji dla najwyższych wolumenów produkcji. Ta destabilizacja relacji w ostatniej dekadzie sugeruje wejście rynku w fazę nasycenia, gdzie błędy dopasowania podaży do popytu stają się większe, a mechanizmy rynkowe mniej przewidywalne niż w fazie dynamicznego wzrostu. Dla procesów modelowania prognostycznego jest to sygnał, że błąd estymacji może być istotnie wyższy w okresach współczesnych, co wymusza zastosowanie metod uwzględniających zmienną wariancję błędu.
+
+```{r rozklad  bilansu, echo=FALSE}
+p_diff_hist <- ggplot(comparison_df, aes(x = Difference_Ml)) +
+  geom_histogram(
+    fill = "steelblue",
+    color = "white",
+    binwidth = fd_binwidth(comparison_df$Difference_Ml)
+  ) +
+  geom_vline(
+    xintercept = 0,
+    color = "red",
+    linetype = "solid",
+    linewidth = 1
+  ) +
+  labs(
+    title = "Rozkład różnic bilansowych",
+    x = "Różnica (Produkcja - Zasoby) [Ml]",
+    y = "Liczba lat"
+  ) +
+  theme_minimal(base_size = 14)
+
+p_diff_hist
+```
+
+Analiza histogramu różnic między wolumenem produkcji a zasobami rynkowymi potwierdza stabilność operacyjną sektora, przy czym asymetria rozkładu względem osi zero wskazuje na systematyczną nadwyżkę podaży. Większość obserwacji koncentruje się w przedziale od 10 do 40 Ml, co dowodzi, że proces produkcji jest kalibrowany z zachowaniem stałego marginesu bezpieczeństwa, przeznaczonego prawdopodobnie na budowę rezerw strategicznych lub obsługę marginalnego eksportu. Fakt, że różnice ujemne (niedobory) występują rzadko i mają niewielką skalę, świadczy o wysokiej wydolności łańcucha dostaw i skutecznym unikaniu deficytów rynkowych w badanym wieloleciu.
+
+**Analiza skumulowanychg różnic bilansowych:**
+
+Analiza skumulowanych różnic bilansowych ma na celu sprawdzenie, czy różnice między produkcją a dostępnością rynkową mają charakter losowy, czy też układają się w długoterminowe trendy. Wykorzystanie wykresu skumulowanej sumy (CUSUM) pozwala zidentyfikować okresy trwałej nadprodukcji (budowanie zapasów/eksport) lub okresy, w których rynek konsumował zgromadzone wcześniej nadwyżki.
+
+```{r}
+comparison_df <- comparison_df %>%
+  mutate(CUSUM_Diff = cumsum(Difference_Ml))
+
+p_cusum <- ggplot(comparison_df, aes(x = Year, y = CUSUM_Diff)) +
+  geom_area(fill = "steelblue", alpha = 0.3) +
+  geom_line(color = "steelblue", size = 1.2) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "red") +
+  labs(title = "Analiza skumulowanych różnic (CUSUM)",
+       subtitle = "Narastający bilans nadwyżek produkcyjnych w czasie",
+       x = "Rok", y = "Skumulowana różnica [Ml]") +
+  theme_minimal(base_size = 14)
+
+p_cusum
+```
+Wykres skumulowanej sumy różnic (CUSUM) ujawnia trwałą tendencję do generowania nadwyżek produkcyjnych względem zasobów rynkowych w całym badanym wieloleciu. Wyraźna, rosnąca trajektoria pola pod wykresem dowodzi, że sektor systematycznie wytwarza wolumen przewyższający bieżącą dostępność handlową, co przy braku okresów regresji wskaźnika sugeruje ukierunkowanie nadmiarowej produkcji na stały eksport lub długoterminowe budowanie rezerw. Szczególnie istotne jest przyspieszenie wzrostu skumulowanej różnicy po 1980 roku, co wskazuje na zwiększenie skali operacyjnej browarów i pogłębienie dywergencji między krajową produkcją a podażą rynkową w fazie nasycenia rynku.
+
+
+**Analiza zmienności i efektu bicza (Bullwhip Effect)**
+
+W inżynierii łańcucha dostaw efekt bicza zachodzi, gdy zmienność produkcji jest istotnie wyższa niż zmienność rzeczywistego popytu. Porównanie współczynników zmienności (CV) obu szeregów, ma na celu ocenić stabilność procesu produkcyjnego względem sygnałów płynących z rynku.
+
+```{r analiza zmiennosci, echo=FALSE}
+cv_prod <- sd(comparison_df$Total_Production_Ml) / mean(comparison_df$Total_Production_Ml)
+cv_avail <- sd(comparison_df$Available_Ml) / mean(comparison_df$Available_Ml)
+
+cv_table <- data.frame(
+  Zmienna = c("Produkcja", "Zasoby Rynkowe"),
+  CV = c(cv_prod, cv_avail)
+)
+
+cat("=-=-=-= ANALIZA WSPÓŁCZYNNIKA ZMIENNOŚCI (CV) =-=-=-=\n")
+print(cv_table)
+
+comparison_df_scaled <- comparison_df %>%
+  mutate(Prod_Scaled = scale(Total_Production_Ml),
+         Avail_Scaled = scale(Available_Ml))
+
+p_volatility <- ggplot(comparison_df_scaled, aes(x = Year)) +
+  geom_line(aes(y = Prod_Scaled, color = "Produkcja (skalowana)"), size = 1) +
+  geom_line(aes(y = Avail_Scaled, color = "Zasoby (skalowane)"), size = 1, linetype = "dashed") +
+  scale_color_manual(values = c("Produkcja (skalowana)" = "darkgreen", "Zasoby (skalowane)" = "blue")) +
+  labs(title = "Porównanie dynamiki zmienności",
+       subtitle = "Wartości standaryzowane (Z-score)",
+       x = "Rok", y = "Odchylenia standardowe", color = "Seria") +
+  theme_minimal()
+
+print(p_volatility)
+```
+
+Analiza porównawcza dynamiki zmienności standaryzowanej oraz obliczonych współczynników zmienności (CV_Prod=0.2131 vs CV_Zasoby=0.2132) prowadzi do wniosków o wysokiej stabilności systemu. W badanym sektorze nie odnotowano występowania efektu bicza - zmienność produkcji nie jest wyższa od zmienności zasobów rynkowych. Świadczy to o niezwykle precyzyjnym systemie sterowania zapasami i doskonałym dostosowaniu się zakładów produkcyjnych do popytu. System działa w sposób niemal idealnie zsynchronizowany, gdzie produkcja jest bezpośrednim, nieprzeskalowanym odbiciem potrzeb rynkowych.
+
+**Badanie kierunku zależności (Test Grangera)**
+
+Sam fakt wysokiej korelacji nie mówi nam, co jest przyczyną, a co skutkiem. Test przyczynowości Grangera pozwoli matematycznie sprawdzić, czy historia zasobów rynkowych „pomaga” przewidywać przyszłą produkcję (popyt napędza podaż), czy może relacja ta jest odwrotna. Uwaga: test wykonujemy na pierwszych różnicach, aby zachować stacjonarność.
+
+```{r granger, echo=FALSE}
+d_prod <- diff(log(comparison_df$Total_Production_Ml))
+d_avail <- diff(log(comparison_df$Available_Ml))
+
+granger_res <- grangertest(d_prod ~ d_avail, order = 1)
+
+cat("=-=-=-= TEST PRZYCZYNOWOŚCI GRANGERA =-=-=-=\n")
+print(granger_res)
+
+if(granger_res$`Pr(>F)`[2] < 0.05) {
+  cat("Wniosek: Zasoby rynkowe są zmienną wyprzedzającą dla produkcji (p-value < 0.05).\n")
+} else {
+  cat("Wniosek: Brak statystycznych podstaw do wskazania kierunku przyczynowości (p-value > 0.05).\n")
+}
+```
+
+Przeprowadzony test przyczynowości Grangera dla pierwszych różnic logarytmicznych potwierdził z bardzo wysoką istotnością statystyczną (F=23.352,p<0,001), że zasoby rynkowe są zmienną wyprzedzającą dla wolumenu produkcji. Wynik ten dowodzi, że informacja o dostępności piwa na rynku z poprzedniego okresu pozwala na istotną poprawę prognozowania bieżącej produkcji, co matematycznie potwierdza rynkowy model sterowania podażą. Oznacza to, że proces produkcyjny nie jest autonomiczny, lecz wykazuje silną reaktywność na sygnały płynące z otoczenia rynkowego.
+
+**Analiza stabilności relacji w podokresach**
+
+Ostatnim krokiem jest sprawdzenie, czy relacja między produkcją a zasobami (wskaźnik Ratio) uległa zmianie po wykrytym wcześniej załamaniu trendu w 1973 roku. Pozwoli to ocenić, czy branża po szoku strukturalnym zmieniła swoją politykę magazynową lub efektywność dostaw.
+
+```{r stabilnosc zmiany, echo=FALSE}
+comparison_df$Period <- ifelse(comparison_df$Year <= 1973, "Przed 1973 (Wzrost)", "Po 1973 (Stabilizacja)")
+
+p_ratio_box <- ggplot(comparison_df, aes(x = Period, y = Ratio, fill = Period)) +
+  geom_boxplot(alpha = 0.7) +
+  geom_jitter(width = 0.1, alpha = 0.5) +
+  labs(title = "Stabilność wskaźnika Produkcja/Zasoby",
+       subtitle = "Porównanie efektywności relacji przed i po załamaniu trendu",
+       x = "Okres", y = "Wskaźnik (Ratio)") +
+  theme_minimal() +
+  theme(legend.position = "none")
+
+test_ratio <- wilcox.test(Ratio ~ Period, data = comparison_df)
+
+print(p_ratio_box)
+cat("\n=-=-=-= TEST RÓŻNICY WSKAŹNIKA RATIO =-=-=-=\n")
+print(test_ratio)
+
+```
+
+Analiza porównawcza wskaźnika relacji produkcji do zasobów rynkowych (Ratio) przed i po punkcie zwrotnym (1973 r.) nie wykazuje istotnych zmian w polityce bilansowej sektora. Przeprowadzony test sumy rang Wilcoxona dał wynik W=228 przy p-value=0.1668, co oznacza brak statystycznych podstaw do odrzucenia hipotezy o równości rozkładów w obu podokresach.
+
+Wynik ten jest niezwykle istotny, gdyż dowodzi, że mimo drastycznego załamania trendu samej produkcji i wejścia rynku w fazę nasycenia, wewnętrzna efektywność relacji podaży do popytu pozostała niezmienna. Wizualizacja na wykresie pudełkowym potwierdza, że mediana oraz rozstęp międzykwartylowy wskaźnika Ratio utrzymują się na zbliżonym poziomie, co świadczy o dużej odporności mechanizmów planowania produkcji na zewnętrzne szoki strukturalne. Branża, niezależnie od tempa wzrostu rynku, konsekwentnie utrzymuje ten sam margines nadwyżki produkcyjnej, co legitymizuje spójność danych historycznych w całym badanym horyzoncie czasowym.
+
+## Podsumowanie wyników analizy eksploracyjnej i implikacje dla modelowania
+Przeprowadzona wielowymiarowa analiza eksploracyjna (EDA) szeregu czasowego Beer Production pozwoliła na dogłębne zrozumienie mechanizmów generujących dane oraz zidentyfikowanie kluczowych cech statystycznych procesu. Poniższe wnioski stanowią fundament dla doboru odpowiedniej klasy modeli prognostycznych.
+
+Kluczowe ustalenia badawcze obejmują:
+
+- **Złożona natura trendu i wykrycie punktu zwrotnego (Structural Break)**: Analiza stabilności strukturalnej, potwierdzona formalnym testem Chowa (F = 59.555, p < 2.2e-16) oraz testem supremów F, wykazała istnienie istotnego statystycznie załamania trendu w III kwartale 1973 roku.
+
+    - Zidentyfikowano dwa odrębne reżimy: fazę dynamicznej ekspansji (do 1973 r.) oraz fazę nasycenia rynku (po 1973 r.), charakteryzującą się stagnacją lub lekką tendencją spadkową.
+
+    - Stosowanie globalnego trendu liniowego dla całego okresu jest błędem metodologicznym. Modele muszą uwzględniać nieliniowość (np. poprzez zmienne interwencyjne, wygładzanie wykładnicze lub ograniczenie próby uczącej do okresu po roku 1973).
+
+- **Multiplikatywny charakter sezonowości**: Dekompozycja szeregu oraz analiza wariancji w podgrupach (boxplot i violin plot) ujawniły, że amplituda wahań sezonowych nie jest stała, lecz rośnie proporcjonalnie do poziomu trendu.
+
+    - Potwierdzono stabilny, sztywny wzorzec roczny z dominującym pikiem w IV kwartale (lato na półkuli południowej) i minimum w II kwartale. Test Kruskala-Wallisa jednoznacznie potwierdził istotność różnic między kwartałami.
+
+- **Niestacjonarność procesu**: Zarówno wizualna inspekcja funkcji autokorelacji (powolny zanik ACF), jak i testy pierwiastka jednostkowego (ADF: p=0.99, KPSS: odrzucenie stacjonarności) dowiodły, że szereg w postaci surowej jest niestacjonarny.
+
+    - Występuje niestacjonarność zarówno w średniej (trend), jak i w wariancji (sezonowość).
+
+
+- **Wysoka jakość i rynkowa spójność danych**: Zestawienie produkcji z zewnętrznymi danymi o dostępności rynkowej wykazało niemal pełną korelację liniową (r > 0.99).
+
+    - Test przyczynowości Grangera wskazał, że to zasoby rynkowe (popyt) są zmienną wyprzedzającą dla produkcji, co świadczy o dojrzałości łańcucha dostaw i braku Bullwhip effect.
+
+    - Stabilność wskaźnika Ratio przed i po roku 1973 dowodzi, że mimo załamania wzrostu, polityka magazynowa browarów pozostała niezmienna.
+
+
+# Weryfikacja użyteczności i zasadności implementacji Naiwnego Klasyfikatora Bayesa
+Wstępna faza projektowa zakładała weryfikację możliwości zastosowania Naiwnego Klasyfikatora Bayesa do analizy zbioru Beer Production. Jednakże, po przeprowadzeniu szczegółowej Eksploracyjnej Analizy Danych (EDA) oraz ocenie struktury zmiennych, podjęto decyzję o **odstąpieniu od implementacji tego algorytmu**.
+
+Decyzja ta podyktowana jest fundamentalną niezgodnością charakterystyki algorytmu ze specyfiką badanego problemu oraz strukturą dostępnych danych. Poniżej przedstawiono kluczowe argumenty techniczne przemawiające za tą decyzją:
+
+**1. Niezgodność charakteru zmiennej celu**: Naiwny Klasyfikator Bayesa jest algorytmem z rodziny metod uczenia nadzorowanego służącym do problemów klasyfikacji (przypisywania obiektów do dyskretnych klas). Zmienna celu w badanym zbiorze (Production) ma charakter ciągły (wartości liczbowe w megalitrach).
+
+ - Zastosowanie klasyfikatora Bayesa wymagałoby sztucznej dyskretyzacji zmiennej celu (np. podział na przedziały "Niska/Średnia/Wysoka produkcja"). Operacja ta prowadziłaby do drastycznej i bezzasadnej utraty informacji, uniemożliwiając precyzyjne prognozowanie konkretnych wolumenów produkcji, co jest głównym celem biznesowym analizy.
+
+**2. Krytyczne naruszenie założenia o niezależności cech**: Fundamentem matematycznym Naiwnego Klasyfikatora Bayesa jest twierdzenie o warunkowej niezależności predyktorów (cech). Algorytm ten zakłada, że wystąpienie jednej cechy nie zależy od wystąpienia innej.
+
+ - W badanym szeregu czasowym występuje silna autokorelacja (zależność wartości bieżącej od wartości przeszłych) oraz korelacja między zmiennymi objaśniającymi (np. Est_Demand jest skorelowany z Quarter_F poprzez wagi sezonowe). Zastosowanie modelu zakładającego niezależność w środowisku silnie skorelowanym (szereg czasowy) jest błędem metodologicznym, który prowadziłby do obciążonych i niewiarygodnych estymatorów prawdopodobieństwa.
+
+**3. Ograniczona przestrzeń cech**: Zbiór danych, nawet po wzbogaceniu o zmienne zewnętrzne (popyt rynkowy), charakteryzuje się niską wymiarowością. Klasyfikatory bayesowskie osiągają wysoką skuteczność w problemach wielowymiarowych (np. analiza tekstu, gdzie każda słowo jest cechą).
+
+- Przy tak ubogim zestawie danych, opierającym się głównie na trendzie deterministycznym i sezonowości, proste modele probabilistyczne nie są w stanie wyekstrahować zależności bardziej złożonych niż te, które są widoczne gołym okiem na wykresie.
+
+## Redefinicja problemu badawczego
+
+W świetle powyższych argumentów, problem badawczy został przekwalifikowany z zadania klasyfikacji na zadanie **regresji i prognozowania szeregów czasowych**. Jest to podejście naturalne dla tego formatu danych ciągłych, pozwalające na minimalizację błędu liczbowego (RMSE/MAPE) zamiast błędu klasyfikacji (Accuracy).
+
+W dalszej części analizy zastosowano zestaw trzech komplementarnych metod modelowania, dobranych tak, aby adresowały różne aspekty wykryte w fazie EDA:
+
+- **Regresja Liniowa**: Jako model bazowy (benchmark), wykorzystujący zmienne strukturalne (trend, zmiana reżimu w 1973 r., sezonowość, szacowany popyt). Służy do wyjaśnienia deterministycznej części zjawiska.
+
+- **Maszyna Wektorów Nośnych** (Support Vector Regression - SVM): Jako model nieliniowy, mający na celu wyłapanie lokalnych zależności, których nie opisuje prosta linia trendu.
+
+- **(\*dodatkowe) SARIMA**: Jako zaawansowany model stochastyczny, który w przeciwieństwie do powyższych, bezpośrednio modeluje strukturę autokorelacji i sezonowości wewnątrz samego szeregu, nie wymagając zmiennych zewnętrznych.
+
+# Modelowanie predykcyjne i ocena algorytmów
+
+Rozdział ten stanowi kulminację procesu analitycznego, w którym wnioski płynące z Eksploracyjnej Analizy Danych (EDA) oraz przygotowane zbiory danych zostają wykorzystane do konstrukcji modeli prognostycznych. Głównym celem tego etapu jest zbudowanie estymatora zdolnego do precyzyjnego przewidywania produkcji piwa w przyszłych okresach, przy jednoczesnym zachowaniu zdolności do generalizacji (uniknięcie przeuczenia).
+
+W konsekwencji metodologicznego odrzucenia Naiwnego Klasyfikatora Bayesa, wynikającego z niedostosowania tego algorytmu do ciągłej natury badanego zjawiska, proces badawczy został przekierowany na poszukiwanie optymalnego rozwiązania w domenie regresji i zaawansowanej analizy szeregów czasowych. Przyjęto strategię otwartego przeglądu algorytmów, co pozwoliło na empiryczną weryfikację szerokiego spektrum metod, obejmujących w fazie eksperymentalnej m.in.: Regresję Liniową, wielowarstwowe perceptrony (MLP), Gradient Boosting Machines (GBM), Lasy Losowe (Random Forest), modele SARIMAX oraz Maszyny Wektorów Nośnych (SVM). Finalnie, w niniejszym rozdziale zaprezentowano szczegółową specyfikację oraz wyniki dla metod wyselekcjonowanych jako najbardziej efektywne, które zaoferowały najlepszy kompromis pomiędzy minimalizacją błędu prognozy a stabilnością działania na zbiorze testowym.
+
+
+```{r metryki danych, echo=FALSE}
+calc_metrics_both <- function(model_name, actual_train, pred_train, actual_test, pred_test) {
+  
+  # Train
+  rmse_train <- rmse(actual_train, pred_train)
+  mae_train  <- mae(actual_train, pred_train)
+  mape_train <- mean(abs((actual_train - pred_train) / actual_train)) * 100
+  
+  # Test
+  rmse_test  <- rmse(actual_test, pred_test)
+  mae_test   <- mae(actual_test, pred_test)
+  mape_test  <- mean(abs((actual_test - pred_test) / actual_test)) * 100
+  
+  # Ratio
+  ratio <- mape_test / mape_train
+  
+  interp <- dplyr::case_when(
+    ratio < 1.3 ~ "Stabilny - bardzo dobry",
+    ratio < 1.8 ~ "Akceptowalne",
+    TRUE        ~ "PRZEUCZENIE"
+  )
+  
+  data.frame(
+    Model       = model_name,
+    RMSE_Tr     = round(rmse_train, 2),
+    MAPE_Tr     = round(mape_train, 2),
+    RMSE_Tst    = round(rmse_test, 2),
+    MAPE_Tst    = round(mape_test, 2),
+    Ratio       = round(ratio, 2),
+    Ocena       = interp
+  )
+}
+```
+## Przygotowanie danych do modelowania 
+
+Przed przystąpieniem do właściwego trenowania modeli, surowe dane poddano procesowi inżynierii cech (Feature Engineering). Kluczowym wyzwaniem na tym etapie była integracja danych o różnej częstotliwości: kwartalnej produkcji piwa oraz rocznej dostępności rynkowej. Aby wykorzystać dane roczne w modelu kwartalnym bez błędu data leakage, zastosowano autorską metodę estymacji popytu opartej na wagach sezonowych.
+
+Proces transformacji danych przebiegał w trzech etapach:
+
+1. Wyznaczenie Wag Sezonowych (seasonal_weights)
+
+    Celem tego kroku było zrozumienie, jak roczna produkcja rozkłada się statystycznie na poszczególne kwartały. Dla każdego roku w zbiorze historycznym obliczono sumę produkcji (Yearly_Total). Następnie wyznaczono udział każdego kwartału w rocznej produkcji (np. jeśli w 1960 roku wyprodukowano 1000 Ml, a w Q1 240 Ml, to udział wynosi 0.24). Udziały te zostały następnie uśrednione dla każdego numeru kwartału (Q1–Q4) ze wszystkich lat. W wyniku uzyskano cztery uniwersalne współczynniki (wagi), które sumują się do jedności. Mówią one, jaką część rocznego "tortu" stanowi przeciętnie dany kwartał (np. Q4 odpowiada średnio za 30% rocznego wolumenu, a Q2 tylko za 20%).
+
+2. Konstrukcja estymatora popytu (df_model)
+
+    Główna ramka danych do modelowania powstała poprzez połączenie danych produkcyjnych z zewnętrznymi danymi o dostępności rynkowej, przy zachowaniu rygoru przyczynowo-skutkowego.
+    Zmienna roczna Available_Ml została przesunięta o jeden rok (lag(1)). Oznacza to, że dla predykcji dowolnego kwartału w roku t, model "widzi" jedynie całkowitą dostępność z roku t−1. Jest to zabieg konieczny, aby uniknąć wykorzystywania danych z przyszłości. Nowa zmienna objaśniająca powstała jako iloczyn opóźnionej dostępności rocznej i wyznaczonej wcześniej wagi sezonowej: $\mathrm{Est\_Demand}_{Q,t} = \mathrm{Available}_{t-1} \cdot \mathrm{Avg\_Share}_Q$ Dzięki temu zabiegowi, płaska zmienna roczna została przekształcona w zmienną o falowaniu zgodnym z cyklem sezonowym, co znacznie ułatwia modelom liniowym dopasowanie się do danych.
+    Dodano także indeks czasu (Idx) oraz zmienną binarną Regime (0 dla lat przed 1973, 1 dla lat późniejszych), aby obsłużyć wykryte wcześniej załamanie trendu.
+
+3. Podział na zbiór treningowy i testowy
+
+    Ze względu na czasowy charakter danych, podziału dokonano w sposób sekwencyjny (bez losowania), odcinając ostatni rok obserwacji jako zbiór walidacyjny.
+    
+    - Zbiór treningowy (train): Obejmuje dane od początku szeregu (1957 r.) do przedostatniego roku włącznie. Na tych danych modele uczą się parametrów.
+    
+    - Zbiór testowy (test): Stanowi ostatnie 4 kwartały (horyzont prognozy h=4). Te dane są ukryte przed modelem podczas nauki i służą wyłącznie do finalnej weryfikacji jakości prognozy ex-post.
+
+Tak przygotowany zbiór danych zapewnia, że modele korzystają z bogatej informacji rynkowej, a jednocześnie ich ewaluacja jest uczciwa i symuluje rzeczywiste warunki prognozowania.
+
+```{r }
+seasonal_weights <- data_clean %>%
+  group_by(Year) %>%
+  mutate(Yearly_Total = sum(Production)) %>%        
+  ungroup() %>%
+  mutate(Share = Production / Yearly_Total) %>%     
+  group_by(Q_num) %>%
+  summarise(Avg_Share = mean(Share, na.rm = TRUE))  
+
+annual_data_lagged <- comparison_df %>%
+  arrange(Year) %>%
+  mutate(Prev_Year_Available = lag(Available_Ml, 1)) %>% 
+  select(Year, Prev_Year_Available)
+
+df_model <- data_clean %>%
+  left_join(annual_data_lagged, by = "Year") %>%
+  left_join(seasonal_weights, by = "Q_num") %>%
+  mutate(
+    Production = as.numeric(Production),
+    Est_Demand = Prev_Year_Available * Avg_Share,
+    Idx = 1:n(),
+    Regime = ifelse(Year < 1973, 0, 1), 
+    Quarter_F = as.factor(Q_num)
+  ) %>%
+  filter(!is.na(Est_Demand))
+
+
+h <- 4 
+n_ext <- nrow(df_model)
+
+train <- df_model[1:(n_ext - h), ]
+test  <- df_model[(n_ext - h + 1):n_ext, ]
+
+cat("Zbiór treningowy:", nrow(train), "obserwacji\n")
+cat("Zbiór testowy:", nrow(test), "obserwacji\n")
+
+head(select(train, Year, Q_num, Production, Prev_Year_Available, Avg_Share, Est_Demand))
+```
+
+## MODEL 1: Regresja liniowa
+
+W celu ilościowego opisu zależności pomiędzy wielkością produkcji a czynnikami czasowymi oraz rynkowymi zastosowano model regresji liniowej. Zmienną objaśnianą jest kwartalna produkcja piwa, natomiast zbiór zmiennych objaśniających obejmuje komponent czasowy, zmienną strukturalną oraz czynniki sezonowe i popytowe.
+
+Model uwzględnia liniowy trend czasowy opisany indeksem czasu, a także zmienną kategoryczną reprezentującą reżimy czasowe wyodrębnione na podstawie wcześniejszej analizy zmian strukturalnych. Włączenie składnika interakcji pomiędzy indeksem czasu a reżimem umożliwia modelowanie odmiennych nachyleń trendu w poszczególnych fazach, co pozwala uchwycić zmiany dynamiki produkcji w czasie.
+
+Sezonowość kwartalna została uwzględniona poprzez zmienne binarne odpowiadające poszczególnym kwartałom, co pozwala na elastyczne modelowanie cyklicznych wahań produkcji w ciągu roku. Dodatkowo do modelu wprowadzono zmienną opisującą estymowane zapotrzebowanie rynkowe, konstruowaną na podstawie dostępnych zasobów i średnich udziałów kwartalnych, co umożliwia powiązanie produkcji z warunkami popytowymi.
+
+Tak skonstruowany model łączy informacje o długookresowym trendzie, zmianach strukturalnych, sezonowości oraz uwarunkowaniach rynkowych, stanowiąc spójną podstawę do dalszej analizy dopasowania i jakości predykcji, które zostaną omówione w kolejnych etapach pracy.
+
+
+```{r model liniowy}
+model_lm <- lm(Production ~ Idx * Regime + Quarter_F + Est_Demand, data = train)
+
+pred_lm_train <- predict(model_lm, newdata = train)
+pred_lm_test  <- predict(model_lm, newdata = test)
+```
+### Ocena skuteczności regresji liniowej ze zmiennymi strukturalnymi (TSLM)
+```{r liniowy wyniki, echo=FALSE}
+summary_lm <- summary(model_lm)
+cat("R-squared:         ", round(summary_lm$r.squared, 4), "\n")
+cat("Adj. R-squared:    ", round(summary_lm$adj.r.squared, 4), "\n")
+cat("Liczba predyktorów:", length(coef(model_lm)) - 1, "\n\n")
+
+cat("Istotność zmiennych\n")
+print(summary_lm$coefficients)
+
+cat("Porównanie Błędów ")
+metrics_df <- calc_metrics_both("Linear Regression", 
+                                train$Production, pred_lm_train,
+                                test$Production, pred_lm_test)
+print(metrics_df)
+cat("Szczegóły predykcji (Ostatnie obserwacje zbioru testowego)")
+
+results_test <- data.frame(
+  Rok          = test$Year,
+  Kwartał      = test$Q_num,
+  Rzeczywiste  = test$Production,
+  Przewidywane = round(pred_lm_test, 2),
+  Reszta       = round(test$Production - pred_lm_test, 2),
+  Blad_Proc    = round(abs((test$Production - pred_lm_test) / test$Production) * 100, 2)
+)
+
+print(results_test)
+
+plot(results_test$Reszta, type = "h", lwd = 2, col = "red", 
+     main = "Wykres Reszt (Zbiór Testowy)", ylab = "Błąd (Ml)", xlab = "Indeks")
+abline(h = 0, col = "blue")
+
+```
+
+Zastosowany w badaniu model należy zaklasyfikować jako **Regresję Wieloraką z elementami analizy szeregów czasowych** (Time Series Linear Model - TSLM). Nie jest to prosta regresja liniowa jednej zmiennej, lecz model złożony, uwzględniający interakcje (zjawisko zmiany trendu) oraz zmienne kategoryczne (sezonowość), co pozwala na uchwycenie nieliniowej dynamiki procesu za pomocą aparatu liniowego.
+
+Dopasowanie statystyczne i istotność zmiennych Model wykazał się niezwykle wysokim stopniem dopasowania do danych historycznych, osiągając skorygowany współczynnik determinacji (AdjustedR2) na poziomie **97.8%**. Oznacza to, że skonstruowany zestaw predyktorów wyjaśnia niemal całą wariancję produkcji piwa w latach 1957–1992. Analiza istotności współczynników potwierdziła słuszność założeń przyjętych w fazie inżynierii cech. Najsilniejszym predyktorem okazała się skonstruowana zmienna Est_Demand (t-value = 10.41, p<10−19), co dowodzi, że popyt rynkowy estymowany na podstawie opóźnionych danych rocznych jest kluczową determinantą produkcji.
+
+Niezwykle istotnym wynikiem jest statystyczne potwierdzenie zmiany reżimu wzrostu. Zmienna interakcji Idx:Regime uzyskała ujemny współczynnik (-0.91) przy wysokiej istotności statystycznej, co matematycznie odwzorowuje wyhamowanie tempa wzrostu rynku po roku 1973. Warto również odnotować ciekawą obserwację dotyczącą sezonowości: zmienna binarna dla trzeciego kwartału (Quarter_FQ3) okazała się nieistotna statystycznie (p=0.96). Sugeruje to, że wagi sezonowe użyte do budowy zmiennej popytowej (Est_Demand) perfekcyjnie wyjaśniły zachowanie produkcji w tym kwartale, czyniąc dodatkową korektę zbędną. Z kolei istotność zmiennej dla czwartego kwartału (Quarter_FQ4) wskazuje, że szczyt sezonu letniego charakteryzuje się dodatkową, specyficzną zmiennością, której sam popyt nie wyjaśnia w pełni.
+
+Ocena zdolności generalizacji i analiza błędu Weryfikacja modelu na niezależnym zbiorze testowym (horyzont h=4 kwartały) wykazała zadowalającą zdolność generalizacji. Średni błąd procentowy (MAPE) wzrósł z poziomu 2.39% na zbiorze treningowym do 3.49% na zbiorze testowym. Wskaźnik ten (Ratio = 1.46) mieści się w granicach akceptowalnej utraty precyzji, typowej dla prognoz, gdzie model nie posiada dostępu do bieżących danych o dostępności rynkowej, a bazuje jedynie na ich opóźnionych wartościach.
+
+Szczegółowa analiza reszt w okresie testowym (rok 1993) ujawnia, że model ma tendencję do lekkiego przeszacowywania produkcji w pierwszym kwartale (błąd 5.37%) oraz niedoszacowywania w drugim (błąd 3.89%). Mimo tych lokalnych odchyleń, średni błąd na poziomie niespełna 3.5% należy uznać za wynik bardzo dobry w kontekście zastosowań biznesowych.
+
+Konkluzja o użyteczności Mimo swojej matematycznej prostoty, zastosowany model regresji wielorakiej nie może zostać uznany za zbyt prosty. Dzięki wbudowaniu wiedzy dziedzinowej (dezagregacja popytu, obsługa załamania strukturalnego) stał się on potężnym narzędziem wyjaśniającym. Jego główną zaletą jest pełna interpretowalność - dokładnie wiemy, że spadek dynamiki wynika ze zmiany reżimu, a nie z niejasnych wag sieci neuronowej. Model ten stanowi solidny punkt odniesienia (benchmark) dla bardziej złożonych metod, a w wielu zastosowaniach przemysłowych jego precyzja byłaby wystarczająca do planowania łańcucha dostaw.
+
+
+**Wizualizacja wyników modelu:**
+
+```{r wykres liniowa, echo=FALSE}
+plot_train <- train %>%
+  mutate(
+    Type = "Trening",
+    Predicted = pred_lm_train,
+    Q_clean = as.numeric(gsub("\\D", "", as.character(Q_num))),
+    Date = as.Date(paste0(Year, "-", (Q_clean * 3) - 2, "-01")) 
+  )
+
+plot_test <- test %>%
+  mutate(
+    Type = "Test",
+    Predicted = pred_lm_test,
+    Q_clean = as.numeric(gsub("\\D", "", as.character(Q_num))),
+    Date = as.Date(paste0(Year, "-", (Q_clean * 3) - 2, "-01"))
+  )
+
+plot_data <- bind_rows(plot_train, plot_test)
+
+split_date <- min(plot_test$Date)
+
+ggplot(plot_data, aes(x = Date)) +
+  geom_line(aes(y = Production, color = "Rzeczywiste"), size = 1, alpha = 0.6) +
+  geom_line(aes(y = Predicted, color = "Prognoza Modelu"), size = 0.8, linetype = "dashed") +
+  geom_vline(xintercept = split_date, linetype = "dotted", color = "black", size = 0.8) +
+  scale_color_manual(values = c("Rzeczywiste" = "black", "Prognoza Modelu" = "red")) +
+  
+  labs(
+    title = "Model Regresji: Dopasowanie i Prognoza",
+    subtitle = paste0("MAPE Test: ", round(mean(abs((test$Production - pred_lm_test)/test$Production)*100), 2), "%"),
+    x = "Rok",
+    y = "Produkcja Piwa [Ml]",
+    color = "Legenda"
+  ) +
+  
+  theme_minimal(base_size = 14) +
+  theme(legend.position = "bottom") +
+  annotate("text", x = as.Date("1973-01-01"), y = max(plot_data$Production), 
+           label = "Zmiana Trendu (1973)", vjust = 1.5, size = 3.5, color = "blue") +
+  geom_vline(xintercept = as.Date("1973-01-01"), linetype = "dotted", color = "blue", alpha = 0.5)
+```
+
+
+```{r wizualizacja zoom lin, echo=FALSE}
+plot_zoom <- test %>%
+  mutate(
+    Predicted = pred_lm_test,
+    Q_clean = as.numeric(gsub("\\D", "", as.character(Q_num))),
+    Date = as.Date(paste0(Year, "-", (Q_clean * 3) - 2, "-01")),
+    Label = paste0(Year, " Q", Q_clean)
+  )
+
+ggplot(plot_zoom, aes(x = Date)) +
+  geom_segment(aes(xend = Date, y = Production, yend = Predicted), 
+               color = "gray50", linetype = "dotted", size = 0.8) +
+  geom_line(aes(y = Production, color = "Rzeczywiste"), size = 1.2, group = 1) +
+  geom_point(aes(y = Production, color = "Rzeczywiste"), size = 3) +
+  geom_point(aes(y = Predicted, color = "Prognoza"), size = 5, shape = 18) + 
+  geom_text(aes(y = Production, label = round(Production, 0)), 
+            vjust = 2, color = "black", fontface = "bold", size = 3.5) +
+  geom_text(aes(y = Predicted, label = round(Predicted, 0)), 
+            vjust = -1.2, color = "red", fontface = "bold", size = 3.5) +
+  scale_color_manual(values = c("Rzeczywiste" = "black", "Prognoza" = "red")) +
+  scale_x_date(
+    breaks = "3 months", 
+    labels = function(x) paste(format(x, "%Y"), quarters(x))
+  ) +
+  scale_y_continuous(expand = expansion(mult = c(0.15, 0.25))) +
+  labs(
+    title = "Szczegółowa analiza błędu prognozy (Zbiór Testowy)",
+    x = "Kwartał",
+    y = "Produkcja [Ml]",
+    color = ""
+  ) +
+  
+  theme_minimal(base_size = 14) +
+  theme(
+    legend.position = "top",
+    panel.grid.minor = element_blank()
+  )
+
+
+```
+
+Analiza wykresów potwierdza wysoką jakość dopasowania modelu oraz jego stabilność w nieznanym okresie czasu.
+
+- Model precyzyjnie odwzorowuje historyczny przebieg produkcji, poprawnie oddając amplitudę wahań sezonowych. Kluczowe było zastosowanie zmiennej interakcji dla roku 1973 (niebieska linia), co pozwoliło modelowi płynnie przejść z fazy wzrostu do stabilizacji bez generowania systematycznych błędów.
+- Niewielka różnica między błędem treningowym a testowym (MAPE 3.49%) dowodzi, że model nie uległ przeuczeniu (overfitting) i skutecznie ignoruje szum informacyjny.
+
+- Zestawienie obserwacji ze zbioru testowego:
+        
+    - Model bezbłędnie przewidział kierunki zmian (wzrosty/spadki) pomiędzy wszystkimi kwartałami.
+
+    - Wystąpiło pewne przeszacowanie w Q1 (o ok. 5%), jednak w pozostałych kwartałach, w tym w szczycie sezonu (Q4), precyzja była wysoka.
+
+    - Model ma tendencję do nieznacznego wygładzania rzeczywistości, co jest cechą pożądaną w bezpiecznym planowaniu produkcji.
+
+Podsumowując, regresja liniowa ze zmiennymi strukturalnymi okazała się narzędziem stabilnym, które mimo prostoty matematycznej, dostarcza wiarygodnych prognoz kierunkowych i wolumenowych.
+
+## MODEL 2: SVR (Maszyna wektorów nośnych - modelowanie nieliniowe)
+
+Jako drugą metodę predykcyjną zastosowano algorytm Maszyny Wektorów Nośnych do zadań regresji (Support Vector Regression - SVR). Wybór tej metody podyktowany był chęcią weryfikacji, czy model nieliniowy, jest w stanie wychwycić subtelne zależności w danych, które mogły umknąć klasycznej regresji liniowej.
+
+**Charakterystyka i mechanizm działania**
+
+W przeciwieństwie do klasycznej regresji, która minimalizuje błąd średniokwadratowy wszystkich punktów, SVR dąży do zmieszczenia jak największej liczby punktów danych wewnątrz tzw. insensitive tube o określonym marginesie błędu. Punkty znajdujące się wewnątrz tego tunelu nie wpływają na funkcję kosztu, natomiast model jest karany jedynie za punkty wykraczające poza margines. Pozwala to na budowanie modeli odpornych na szum.
+
+Kluczowym elementem implementacji jest zastosowanie Kernel Trick. Pozwala on na zrzutowanie danych wejściowych do wielowymiarowej przestrzeni cech, gdzie relacje nieliniowe stają się liniowo separowalne.
+Konfiguracja modelu i dobór hiperparametrów
+
+Na podstawie wstępnych testów (grid search) oraz specyfiki danych, skonfigurowano model SVR o następujących parametrach:
+
+- Jądro Radialne (RBF Kernel): Zdecydowano się na funkcję baz radialnych (kernel = "radial"), ponieważ dane produkcyjne charakteryzują się cyklicznością i złożoną strukturą, której jądro liniowe mogłoby nie odwzorować wystarczająco precyzyjnie. Jądro RBF pozwala na elastyczne dopasowanie zakrzywionej powierzchni do punktów danych.
+
+- Koszt (Cost = 100): Przyjęto stosunkowo wysoką wartość parametru regularyzacji (C=100). Oznacza to nałożenie wysokiej kary za błędy treningowe. Decyzja ta wynika z charakteru danych - zależy nam, aby model respektował historyczne piki produkcyjne i nie wygładzał ich zbyt mocno, co jest kluczowe przy prognozowaniu szczytów sezonowych.
+
+- Gamma (Gamma = 0.01): Ustawiono niską wartość współczynnika gamma (γ=0.01). Parametr ten definiuje zasięg wpływu pojedynczego punktu treningowego. Niska gamma oznacza daleki zasięg, co skutkuje generowaniem gładszej, bardziej płynnej funkcji decyzyjnej. Zapobiega to przeuczeniu modelu do lokalnych szumów i sprawia, że krzywa prognozy jest bardziej stabilna w czasie.
+
+Ze względu na stochastyczny charakter niektórych etapów optymalizacji SVM, ziarno losowości zostało ustalone na stałą wartość, co gwarantuje powtarzalność uzyskanych wyników.
+
+
+```{r svr}
+set.seed(421071)
+train_svm <- na.omit(train)
+test_svm  <- na.omit(test)
+
+model_svm <- svm(Production ~ Idx + Regime + Quarter_F + Est_Demand,
+                 data = train_svm,
+                 kernel = "radial", 
+                 cost = 100,    
+                 gamma = 0.01)
+
+pred_svm_train <- predict(model_svm, newdata = train_svm)
+pred_svm_test  <- predict(model_svm, newdata = test_svm)
+
+```
+
+```{r svr wyniki, echo = FALSE}
+
+cat("Typ jądra (Kernel):      ", model_svm$kernel, "\n")
+cat("Koszt (Cost):            ", model_svm$cost, "\n")
+cat("Gamma:                   ", model_svm$gamma, "\n")
+cat("Liczba wektorów nośnych: ", length(model_svm$index), "\n")
+cat("Udział wektorów (SVs):   ", round(length(model_svm$index) / nrow(train_svm) * 100, 1), "%\n")
+
+cat("Porównanie Błędów")
+metrics_svm <- calc_metrics_both("SVM Radial", 
+                                 train_svm$Production, pred_svm_train,
+                                 test_svm$Production, pred_svm_test)
+print(metrics_svm)
+
+cat("Szczegóły predykcji (Ostatnie obserwacje zbioru testowego)")
+results_svm_test <- data.frame(
+  Rok          = test_svm$Year,
+  Kwartał      = test_svm$Q_num,
+  Rzeczywiste  = test_svm$Production,
+  Przewidywane = round(pred_svm_test, 2),
+  Reszta       = round(test_svm$Production - pred_svm_test, 2),
+  Blad_Proc    = round(abs((test_svm$Production - pred_svm_test) / test_svm$Production) * 100, 2)
+)
+print(results_svm_test)
+
+
+rss_train <- sum((train_svm$Production - pred_svm_train)^2)
+tss_train <- sum((train_svm$Production - mean(train_svm$Production))^2)
+r2_svm_train <- 1 - (rss_train / tss_train)
+
+rss_test <- sum((test_svm$Production - pred_svm_test)^2)
+tss_test <- sum((test_svm$Production - mean(test_svm$Production))^2)
+r2_svm_test <- 1 - (rss_test / tss_test)
+
+cat("R-squared (Train):", round(r2_svm_train, 4), "\n")
+cat("R-squared (Test): ", round(r2_svm_test, 4), "\n")
+```
+
+Wytrenowany model Maszyny Wektorów Nośnych (SVM) z jądrem radialnym wykazał się bardzo **poprawną strukturą wewnętrzną oraz wysoką zdolnością generalizacji**. Przyjęta konfiguracja hiperparametrów, z wysokim kosztem (Cost=100) i niskim współczynnikiem gamma (0.01), pozwoliła na oparcie konstrukcji modelu na 57 wektorach nośnych. Stanowią one 39.6% zbioru treningowego, co jest wynikiem bezpiecznym i dalekim od poziomów krytycznych, które sugerowałyby zapamiętywanie danych zamiast uczenia się reguł. Oznacza to, że model zachował odpowiedni balans między dopasowaniem a elastycznością.
+
+W celu umożliwienia bezpośredniego odniesienia wyników do modelu regresji liniowej, dokonano manualnego obliczenia współczynnika determinacji (R2). Jest to zabieg konieczny w przypadku metody SVR, która matematycznie dąży do optymalizacji marginesu błędu (tzw. tunelu ϵ), a nie minimalizacji sumy kwadratów reszt (jak OLS), przez co standardowe raporty statystyczne nie uwzględniają tej metryki. Obliczony **Pseudo-R2** dla zbioru treningowego wyniósł **0.9806**, co oznacza, że model wyjaśnia ponad 98% zmienności historycznej produkcji - wynik porównywalny z modelem liniowym. Na zbiorze testowym wskaźnik ten osiągnął wartość **0.8991**, co potwierdza, że model zachowuje bardzo wysoką zdolność eksplanacyjną również na danych, których nie widział podczas procesu uczenia.
+
+Analiza pozostałych wskaźników błędu jednoznacznie potwierdza stabilność rozwiązania. Porównanie dopasowania na zbiorze uczącym i testowym nie wykazuje oznak przeuczenia (overfittingu). Błąd średnioprocentowy (MAPE) wzrósł jedynie nieznacznie z poziomu 2.23% w fazie treningowej do 2.55% na niezależnym zbiorze testowym, co daje bardzo korzystny wskaźnik stabilności (Ratio) na poziomie **1.14**. Co szczególnie warte odnotowania, błąd średniokwadratowy (RMSE) na zbiorze testowym wyniósł 12.74 i okazał się paradoksalnie niższy niż na zbiorze treningowym (13.46). Świadczy to o tym, że model SVR doskonale uchwycił sedno trendu i sezonowości w ostatnim okresie, skutecznie ignorując szum i anomalie występujące w starszych danych historycznych.
+
+Szczegółowa weryfikacja prognoz dla roku 1993 ukazuje precyzję modelu w odwzorowaniu dynamiki kwartalnej. Największą zaletą zastosowania nieliniowego jądra okazała się redukcja błędu w pierwszym kwartale, gdzie model pomylił się jedynie o 1.86% (prognoza 440.04 Ml przy rzeczywistych 432 Ml). Najwyższą dokładność osiągnięto w trzecim kwartale, gdzie odchylenie wyniosło zaledwie 1.06%. Pewne wyzwania algorytm napotkał jedynie w drugim kwartale, niedoszacowując produkcji o niespełna 4% (403.32 Ml wobec 420 Ml), oraz w szczycie sezonu (Q4), gdzie nastąpiło przeszacowanie o 3.31%. Mimo tych lokalnych fluktuacji, całościowy wynik na poziomie 2.55% MAPE klasyfikuje ten model jako rozwiązanie bardziej precyzyjne od regresji liniowej i wysoce użyteczne w praktyce prognozy popytu.
+
+```{r svr wykres, echo=FALSE}
+plot_train_svm <- train_svm %>%
+  mutate(
+    Type = "Trening",
+    Predicted = pred_svm_train,
+    Q_clean = as.numeric(gsub("\\D", "", as.character(Q_num))),
+    Date = as.Date(paste0(Year, "-", (Q_clean * 3) - 2, "-01")) 
+  )
+
+plot_test_svm <- test_svm %>%
+  mutate(
+    Type = "Test",
+    Predicted = pred_svm_test,
+    Q_clean = as.numeric(gsub("\\D", "", as.character(Q_num))),
+    Date = as.Date(paste0(Year, "-", (Q_clean * 3) - 2, "-01"))
+  )
+
+plot_data_svm <- bind_rows(plot_train_svm, plot_test_svm)
+split_date <- min(plot_test_svm$Date)
+
+ggplot(plot_data_svm, aes(x = Date)) +
+  geom_line(aes(y = Production, color = "Rzeczywiste"), size = 1, alpha = 0.6) +
+  geom_line(aes(y = Predicted, color = "Prognoza SVM"), size = 0.8, linetype = "dashed") +
+  geom_vline(xintercept = split_date, linetype = "dotted", color = "black", size = 0.8) +
+  
+  scale_color_manual(values = c("Rzeczywiste" = "black", "Prognoza SVM" = "orange")) +
+  
+  labs(
+    title = "Model SVM: Dopasowanie i Prognoza",
+    subtitle = paste0("MAPE Test: ", metrics_svm$MAPE_Tst, "% | Kernel: Radial"),
+    x = "Rok", y = "Produkcja Piwa [Ml]", color = "Legenda"
+  ) +
+  
+  theme_minimal(base_size = 14) +
+  theme(legend.position = "bottom") +
+  annotate("text", x = as.Date("1973-01-01"), y = max(plot_data$Production), 
+           label = "Zmiana Trendu (1973)", vjust = 1.5, size = 3.5, color = "blue") +
+  geom_vline(xintercept = as.Date("1973-01-01"), linetype = "dotted", color = "blue", alpha = 0.5)
+
+```
+
+
+```{r wykres zoom svr, echo = FALSE}
+plot_zoom_svm <- test_svm %>%
+  mutate(
+    Predicted = pred_svm_test,
+    Q_clean = as.numeric(gsub("\\D", "", as.character(Q_num))),
+    Date = as.Date(paste0(Year, "-", (Q_clean * 3) - 2, "-01")),
+    Label = paste0(Year, " Q", Q_clean)
+  )
+
+ggplot(plot_zoom_svm, aes(x = Date)) +
+  geom_segment(aes(xend = Date, y = Production, yend = Predicted), 
+               color = "gray50", linetype = "dotted", size = 0.8) +
+  
+  geom_line(aes(y = Production, color = "Rzeczywiste"), size = 1.2, group = 1) +
+  geom_point(aes(y = Production, color = "Rzeczywiste"), size = 3) +
+  geom_point(aes(y = Predicted, color = "Prognoza"), size = 5, shape = 18) +
+  geom_text(aes(y = Production, label = round(Production, 0)), 
+            vjust = 2, color = "black", fontface = "bold", size = 3.5) +
+  geom_text(aes(y = Predicted, label = round(Predicted, 0)), 
+            vjust = -1.2, color = "darkgreen", fontface = "bold", size = 3.5) +
+  
+  scale_color_manual(values = c("Rzeczywiste" = "black", "Prognoza" = "darkgreen")) +
+  scale_x_date(date_labels = "%Y Q%q", date_breaks = "3 months") +
+  scale_y_continuous(expand = expansion(mult = c(0.15, 0.25))) +
+  labs(
+    title = "SVM: Analiza błędu prognozy (Zbiór Testowy)",
+    x = "Kwartał", y = "Produkcja [Ml]", color = ""
+  ) +
+  
+  theme_minimal(base_size = 14) +
+  theme(legend.position = "top", panel.grid.minor = element_blank())
+
+```
+
+Analiza graficzna wyników potwierdza, że nieliniowy charakter algorytmu SVM (jądro radialne) pozwolił na lepsze dopasowanie do specyfiki danych niż klasyczna regresja.
+
+- Krzywa modelu (pomarańczowa przerywana linia) wykazuje wysoką elastyczność, precyzyjnie podążając za rosnącą amplitudą wahań sezonowych. W przeciwieństwie do modeli liniowych, SVM płynnie obsłużył okres zmiany trendu (ok. 1973 roku), nie generując w tym obszarze widocznych zaburzeń ani systematycznego błędu.
+
+- Szczegółowa analiza czterech ostatnich kwartałów ukazuje źródło niższego błędu (MAPE 2.55%):
+
+    - Wysoka trafność w okresach przejściowych: W kwartałach Q1 i Q3 (punkty skrajne lewe i środkowe) zielone romby prognozy niemal pokrywają się z czarnymi punktami rzeczywistości. Jest to znacząca poprawa względem regresji liniowej, która w Q1 myliła się o ponad 5%.
+
+    - W punktach zwrotnych (dołek w Q2 i szczyt w Q4) model zachowuje się konserwatywnie – nieznacznie ścina dołek i zawyża szczyt. Mimo to, odległość punktów prognozy od rzeczywistości jest mniejsza niż w modelach referencyjnych, co potwierdza wysoką zdolność generalizacji.
+
+Podsumowując, model SVM najlepiej zbalansował dopasowanie do danych historycznych z ryzykiem przeuczenia, oferując najbardziej przylegającą do rzeczywistości ścieżkę prognozy.
+
+## MODEL dodatkowy: SARIMA
+
+Jako trzecie i ostatnie narzędzie prognostyczne wdrożono model SARIMA (Seasonal AutoRegressive Integrated Moving Average). O ile dwa poprzednie podejścia (Regresja Liniowa oraz SVM) można określić mianem metod strukturalnych lub hybrydowych – polegających na ręcznej konstrukcji zmiennych objaśniających (takich jak estymowany popyt czy zmiana reżimu) – o tyle SARIMA reprezentuje kanoniczne podejście do analizy szeregów czasowych.
+
+Włączenie tej metody do zestawienia podyktowane jest dwoma kluczowymi przesłankami:
+
+- SARIMA jest standardowym rozwiązaniem w ekonometrii, dedykowanym ściśle do prognozowania danych, które wykazują autokorelację i sezonowość. W przeciwieństwie do SVM (metody ogólnego przeznaczenia), SARIMA została matematycznie zaprojektowana do rozumienia upływu czasu.
+
+- Model ten traktuje proces generowania danych jako zjawisko stochastyczne. Nie wymaga on zewnętrznych zmiennych ani wiedzy o roku 1973 – uczy się samej struktury sygnału (jego pamięci i cykliczności). Pozwala to odpowiedzieć na pytanie: Czy skomplikowana inżynieria cech zastosowana w poprzednich modelach była w ogóle konieczna, czy może sama historia produkcji wystarczy do skutecznej prognozy?
+
+W ramach eksperymentu zastosowano algorytm Auto-ARIMA, który automatycznie optymalizuje rzędy opóźnień (p, d, q) oraz parametry sezonowe (P, D, Q), minimalizując kryterium informacyjne (AIC). Dodatkowo, uwzględniono transformację Boxa-Coxa (λ=0), aby ustabilizować rosnącą wariancję (amplitudę wahań), co jest typową cechą analizowanego zbioru danych.
+
+```{r model sarima}
+train_sarima <- train %>% arrange(Year, Q_num)
+
+start_year <- as.numeric(train_sarima$Year[1])
+start_q    <- as.numeric(gsub("\\D", "", as.character(train_sarima$Q_num[1])))
+
+ts_train <- ts(train_sarima$Production, start = c(start_year, start_q), frequency = 4)
+
+model_sarima <- auto.arima(ts_train, 
+                           seasonal = TRUE, 
+                           stepwise = FALSE, 
+                           approximation = FALSE, 
+                           lambda = 0)
+pred_sarima_train <- as.numeric(fitted(model_sarima))
+h_steps <- nrow(test)
+forecast_sarima <- forecast(model_sarima, h = h_steps)
+pred_sarima_test <- as.numeric(forecast_sarima$mean)
+```
+
+
+```{r wyniki sarima, echo=FALSE}
+cat("Wybrany model: ", as.character(model_sarima), "\n")
+cat("Transformacja: Box-Cox (lambda =", model_sarima$lambda, ")\n")
+cat("AICc:          ", round(model_sarima$aicc, 2), "\n\n")
+
+lb_test <- checkresiduals(model_sarima, plot = FALSE)
+cat("Test Ljung-Boxa (Szum reszt)")
+print(lb_test)
+
+cat("Porównanie Błędów")
+metrics_sarima <- calc_metrics_both("SARIMA Auto", 
+                                    train$Production, pred_sarima_train,
+                                    test$Production, pred_sarima_test)
+print(metrics_sarima)
+
+cat("Szczegóły predykcji (Ostatnie obserwacje zbioru testowego)")
+results_sarima_test <- data.frame(
+  Rok          = test$Year,
+  Kwartał      = test$Q_num,
+  Rzeczywiste  = test$Production,
+  Przewidywane = round(pred_sarima_test, 2),
+  Reszta       = round(test$Production - pred_sarima_test, 2),
+  Blad_Proc    = round(abs((test$Production - pred_sarima_test) / test$Production) * 100, 2)
+)
+
+print(results_sarima_test)
+
+r2_sarima_train <- cor(ts_train, pred_sarima_train)^2
+r2_sarima_test  <- cor(test$Production, pred_sarima_test)^2
+
+cat("Pseudo R-squared (Train):", round(r2_sarima_train, 4), "\n")
+cat("Pseudo R-squared (Test): ", round(r2_sarima_test, 4), "\n")
+
+```
+
+Przeprowadzona procedura automatycznej selekcji (Auto-ARIMA) pozwoliła na zidentyfikowanie optymalnej struktury modelu jako **ARIMA(0,1,2)(0,1,1)[4]** z transformacją Boxa-Coxa (λ=0). Dobór parametrów dostarcza kluczowych informacji o naturze badanego procesu: konieczność zastosowania różnicowania zarówno dla **trendu (d=1)**, jak i **sezonowości (D=1)** potwierdza **niestacjonarny charakter** produkcji piwa, natomiast transformacja logarytmiczna wskazuje na multiplikatywną strukturę wahań sezonowych. Zastosowanie komponentów średniej ruchomej (MA) dla obu cykli sugeruje, że proces posiada krótką pamięć i dynamicznie koryguje wstrząsy popytowe z ostatnich okresów.
+
+Kluczowym etapem weryfikacji modelu stochastycznego była diagnostyka reszt (błędów). Przeprowadzony test **Ljung-Boxa** zwrócił wartość p-value na poziomie **0.5036**. Wynik ten, będący znacznie powyżej progu istotności 0.05, nie daje podstaw do odrzucenia hipotezy zerowej o losowości reszt. Oznacza to, że skonstruowany model z powodzeniem wyodrębnił z danych historycznych całą dostępną strukturę deterministyczną i korelacyjną, a pozostałe błędy mają charakter czystego, białego szumu. Jest to najsilniejsze potwierdzenie poprawności statystycznej modelu spośród wszystkich testowanych metod.
+
+W celu zachowania spójności metodologicznej z modelami regresyjnymi (Liniowy, SVM) i umożliwienia bezpośredniego porównania, dokonano manualnego obliczenia współczynnika Pseudo-R2 (opartego na korelacji Pearsona między predykcją a rzeczywistością). Choć standardowo w modelowaniu ARIMA optymalizuje się kryterium informacyjne AICc (tu: -510.65), wyliczony Pseudo-R2 dla zbioru treningowego wyniósł 0.9733, a dla zbioru testowego 0.9607. Wyniki te dowodzą, że model SARIMA, bazując wyłącznie na historii szeregu czasowego, wyjaśnia ponad 96% zmienności produkcji w nieznanym okresie, co czyni go narzędziem o potężnej sile eksplanacyjnej. Należy jednak podkreślić, że pierwotnym kryterium optymalizacji struktury modelu nie była maksymalizacja dopasowania, lecz minimalizacja kryterium informacyjnego **AICc**, które osiągnęło bardzo niską wartość ***-510.65**. Wynik ten dowodzi, że algorytm osiągnął **wysoką precyzję wyjaśniania zmienności** przy użyciu minimalnej niezbędnej liczby parametrów, co stanowi matematyczne zabezpieczenie przed ryzykiem nadmiernego dopasowania (overfittingu).
+
+Analiza skuteczności prognoz na zbiorze testowym potwierdza wysoką stabilność modelu. Błąd MAPE wzrósł nieznacznie z **2.79%** (trening) do **3.07%** (test), co daje wskaźnik Ratio na poziomie **1.1** i świadczy o braku zjawiska przeuczenia. Szczegółowa dekompozycja błędów w roku 1993 ujawnia specyficzną charakterystykę modelu: SARIMA wykazuje tendencję do "bezpiecznego" przeszacowywania popytu w kluczowych momentach. W pierwszym kwartale model zawyżył prognozę o 4.81% (452.8 Ml vs 432 Ml), a w szczycie sezonu (Q4) o 4.41% (534.6 Ml vs 512 Ml). Najwyższą precyzję, podobnie jak inne metody, osiągnięto w trzecim kwartale (błąd zaledwie 0.76%). Taka charakterystyka błędów – choć numerycznie nieco wyższa niż w modelu SVM – może być preferowana w kontekście biznesowym, gdzie koszt utraconej sprzedaży (brak towaru) często przewyższa koszt magazynowania niewielkiej nadwyżki.
+
+```{r sarima wykresy, echo=FALSE}
+plot_train_sarima <- train %>%
+  mutate(
+    Predicted = pred_sarima_train,
+    Q_clean = as.numeric(gsub("\\D", "", as.character(Q_num))),
+    Date = as.Date(paste0(Year, "-", (Q_clean * 3) - 2, "-01")),
+    Lower_95 = NA, 
+    Upper_95 = NA
+  )
+
+plot_test_sarima <- test %>%
+  mutate(
+    Predicted = pred_sarima_test,
+    Q_clean = as.numeric(gsub("\\D", "", as.character(Q_num))),
+    Date = as.Date(paste0(Year, "-", (Q_clean * 3) - 2, "-01")),
+    Lower_95 = as.numeric(forecast_sarima$lower[,2]),
+    Upper_95 = as.numeric(forecast_sarima$upper[,2])
+  )
+
+plot_data_sarima <- bind_rows(plot_train_sarima, plot_test_sarima)
+split_date <- min(plot_test_sarima$Date)
+
+ggplot(plot_data_sarima, aes(x = Date)) +
+  
+  geom_ribbon(data = plot_data_sarima %>% filter(!is.na(Lower_95)), 
+              aes(ymin = Lower_95, ymax = Upper_95), 
+              fill = "blue", alpha = 0.15) +
+  geom_line(aes(y = Production, color = "Rzeczywiste"), size = 1, alpha = 0.6) +
+  geom_line(aes(y = Predicted, color = "Prognoza SARIMA"), size = 0.8, linetype = "dashed") +
+  geom_vline(xintercept = split_date, linetype = "dotted", color = "black", size = 0.8) +
+  scale_color_manual(values = c("Rzeczywiste" = "black", "Prognoza SARIMA" = "blue")) +
+  
+  labs(
+    title = "Model SARIMA: Dopasowanie i Prognoza",
+    subtitle = paste0("MAPE Test: ", metrics_sarima$MAPE_Tst, "% | Obszar zacieniony: 95% przedział ufności"),
+    x = "Rok", y = "Produkcja Piwa [Ml]", color = "Legenda"
+  ) +
+  theme_minimal(base_size = 14) +
+  theme(legend.position = "bottom") +
+  annotate("text", x = as.Date("1973-01-01"), y = max(plot_data$Production), 
+           label = "Zmiana Trendu (1973)", vjust = 1.5, size = 3.5, color = "blue") +  
+  geom_vline(xintercept = as.Date("1973-01-01"), linetype = "dotted", color = "blue", alpha = 0.5)
+```
+
+```{r sarima zoom, echo=FALSE}
+plot_zoom_sarima <- test %>%
+  mutate(
+    Predicted = pred_sarima_test,
+    Q_clean = as.numeric(gsub("\\D", "", as.character(Q_num))),
+    Date = as.Date(paste0(Year, "-", (Q_clean * 3) - 2, "-01")),
+    Label = paste0(Year, " Q", Q_clean)
+  )
+
+ggplot(plot_zoom_sarima, aes(x = Date)) +
+  geom_segment(aes(xend = Date, y = Production, yend = Predicted), 
+               color = "gray50", linetype = "dotted", size = 0.8) +
+  geom_line(aes(y = Production, color = "Rzeczywiste"), size = 1.2, group = 1) +
+  geom_point(aes(y = Production, color = "Rzeczywiste"), size = 3) +
+  geom_point(aes(y = Predicted, color = "Prognoza"), size = 5, shape = 18) +
+  geom_text(aes(y = Production, label = round(Production, 0)), 
+            vjust = 2, color = "black", fontface = "bold", size = 3.5) +
+  geom_text(aes(y = Predicted, label = round(Predicted, 0)), 
+            vjust = -1.2, color = "blue", fontface = "bold", size = 3.5) +
+  scale_color_manual(values = c("Rzeczywiste" = "black", "Prognoza" = "blue")) +
+  scale_x_date(date_labels = "%Y Q%q", date_breaks = "3 months") +
+  scale_y_continuous(expand = expansion(mult = c(0.15, 0.25))) +
+  labs(
+    title = "SARIMA: Analiza błędu prognozy (Zbiór Testowy)",
+    x = "Kwartał", y = "Produkcja [Ml]", color = ""
+  ) +
+  theme_minimal(base_size = 14) +
+  theme(legend.position = "top", panel.grid.minor = element_blank())
+
+```
+
+Analiza wykresów potwierdza, że model SARIMA skutecznie zrekonstruował dynamikę procesu, oferując dodatkową wartość w postaci oceny ryzyka prognozy.
+
+- Niebieska przerywana linia predykcji wykazuje wysoką zbieżność z danymi rzeczywistymi na całej długości szeregu. Unikalną cechą tego wykresu – w odróżnieniu od Regresji i SVM – jest widoczny na końcu zacieniowany obszar (95% przedział ufności). Fakt, że rzeczywiste wartości (czarna linia) mieszczą się wewnątrz tego obszaru, dowodzi, że model jest dobrze skalibrowany i poprawnie oszacował niepewność stochastyczną zjawiska.
+
+- Szczegółowa wizualizacja roku 1993 ujawnia charakterystyczną dla tego modelu ostrożność:
+
+    - W przeciwieństwie do SVM, który wygładzał szczyty, SARIMA ma tendencję do lekkiego przeszacowywania ekstremów. Widać to wyraźnie w Q1 (niebieski romb powyżej czarnego punktu) oraz w Q4 (szczyt sezonu również powyżej rzeczywistości).
+
+    - W okresie letnim (Q3), gdzie popyt jest ustabilizowany, prognoza modelu pokrywa się z rzeczywistością niemal idealnie.
+
+Reasumując, model SARIMA wizualnie prezentuje się jako narzędzie najbardziej kompletne. Choć punktowo generuje nieco wyższe błędy w ekstremach niż SVM, to dzięki wygenerowaniu stochastycznego przedziału ufności (cienia) daje decydentom najpełniejszy obraz sytuacji, sugerując bezpieczne bufory magazynowe.
+
+## Porównanie modeli i wnioski
+
+
+Ostatnim etapem procesu badawczego jest syntetyczne zestawienie wyników uzyskanych dla trzech wyselekcjonowanych metod: Regresji Liniowej (TSLM), Maszyny Wektorów Nośnych (SVM) oraz modelu stochastycznego SARIMA. Celem tego porównania jest wskazanie rozwiązania, które oferuje najlepszy balans pomiędzy precyzją prognozy a bezpieczeństwem implementacji biznesowej.
+
+Poniżej zaprezentowano zestawienie metryk jakości dla zbioru testowego (rok 1993) oraz wizualizację ścieżek prognostycznych wszystkich modeli na tle danych rzeczywistych.
+
+```{r porownanie, echo=FALSE}
+metrics_df$R2_Test <- "0.979*"
+metrics_svm$R2_Test <- "0.899**"
+metrics_sarima$R2_Test <- "0.961**"
+
+final_table <- bind_rows(metrics_df, metrics_svm, metrics_sarima) %>%
+  select(Model, MAPE_Tst, RMSE_Tst, R2_Test, Ratio, Ocena) %>%
+  arrange(MAPE_Tst)
+
+kable(final_table, caption = "Ranking modeli wg błędu procentowego (MAPE) na zbiorze testowym")
+q_clean <- as.numeric(gsub("\\D", "", as.character(test$Q_num)))
+dates_test <- as.Date(paste0(test$Year, "-", (q_clean * 3) - 2, "-01"))
+
+comparison_plot_data <- data.frame(
+  Date = dates_test,
+  Rzeczywiste = test$Production,
+  Regresja = pred_lm_test,
+  SVM = pred_svm_test,
+  SARIMA = pred_sarima_test
+) %>%
+  pivot_longer(cols = -Date, names_to = "Model", values_to = "Wartosc")
+
+ggplot(comparison_plot_data, aes(x = Date, y = Wartosc, color = Model, group = Model)) +
+  geom_line(aes(linetype = Model, size = Model)) +
+  geom_point(aes(shape = Model), size = 3) +
+  scale_color_manual(values = c("Rzeczywiste" = "black", 
+                                "Regresja" = "red", 
+                                "SVM" = "forestgreen", 
+                                "SARIMA" = "blue")) +
+  scale_linetype_manual(values = c("Rzeczywiste" = "solid", 
+                                   "Regresja" = "dashed", 
+                                   "SVM" = "solid", 
+                                   "SARIMA" = "dotted")) +
+  scale_size_manual(values = c("Rzeczywiste" = 1.2, 
+                               "Regresja" = 0.8, 
+                               "SVM" = 1, 
+                               "SARIMA" = 0.8)) +
+  scale_x_date(breaks = dates_test, 
+               labels = function(x) paste(format(x, "%Y"), quarters(x))) +
+  labs(
+    title = "Turniej Modeli: Porównanie ścieżek prognozy (1993)",
+    subtitle = "Zestawienie wartości rzeczywistych z predykcjami trzech metod",
+    x = "Kwartał",
+    y = "Produkcja [Ml]",
+    color = "Metoda"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "bottom")
+```
+
+**Wnioski końcowe, ocena przydatności i ograniczenia**
+
+Syntetyczna analiza wyników uzyskanych na zbiorze testowym pozwala na sformułowanie wielowymiarowej oceny badanych metod. W aspektach czysto metrycznych, bezapelacyjnym liderem predykcji okazał się model **Maszyny Wektorów Nośnych (SVM)**. Osiągając najniższy błąd średnioprocentowy (MAPE = 2.55%) oraz wykazując paradoksalny spadek błędu średniokwadratowego na zbiorze testowym względem treningowego, model ten udowodnił wyższość podejścia nieliniowego nad klasycznym. Kluczem do sukcesu było zastosowanie jądra radialnego, które pozwoliło algorytmowi elastycznie dopasować się do spadków popytu w pierwszym kwartale roku - obszarze, gdzie sztywne modele liniowe generowały największe odchylenia. SVM zaoferował zatem najwyższą precyzję punktową, co czyni go narzędziem pierwszego wyboru w scenariuszach wymagających minimalizacji odchyleń operacyjnych.
+
+Z perspektywy stabilności i bezpieczeństwa procesu decyzyjnego, na szczególne wyróżnienie zasługuje model stochastyczny **SARIMA**. Mimo nieznacznie wyższego błędu punktowego (3.07%), jest to jedyne rozwiązanie, które przeszło rygorystyczną weryfikację statystyczną (test białego szumu), dając gwarancję teoretycznej poprawności odwzorowania procesu. Jego unikalną wartością jest generowanie analitycznych przedziałów ufności, co pozwala na zarządzanie niepewnością. Charakterystyka prognostyczna SARIMA jest konserwatywna - model ten wykazuje tendencję do lekkiego przeszacowywania popytu w punktach zwrotnych. W kontekście łańcucha dostaw jest to cecha pożądana, gdyż tworzy naturalny bufor bezpieczeństwa, chroniący przedsiębiorstwo przed kosztownym zjawiskiem braku towaru.
+
+Wymiar interpretowalności pozostaje domeną **Regresji Liniowej (TSLM)**. Choć model ten ustąpił pola pod względem precyzji (MAPE 3.49%), odegrał kluczową rolę eksplanacyjną. Jako jedyny pozwolił na jawną dekompozycję czynników wpływających na produkcję, kwantyfikując wprost siłę zmiany trendu po 1973 roku oraz wpływ estymowanego popytu. Jego głównym ograniczeniem okazała się sztywność strukturalna – brak zdolności do szybkiej adaptacji do lokalnych nieliniowości w okresach przejściowych skutkował najwyższymi błędami resztowymi. Mimo to, regresja liniowa spełniła swoją rolę jako solidny benchmark, wyznaczając bazowy poziom odniesienia dla bardziej złożonych algorytmów.
+
+Należy jednak wyraźnie zaznaczyć ograniczenia płynące z przyjętej metodyki. **Wszystkie zastosowane modele opierają się na założeniu, że wzorce historyczne (sezonowość, trend) będą kontynuowane w przyszłości w niezmienionej formie**. Modele te nie uwzględniają nagłych, zewnętrznych szoków rynkowych (np. zmian legislacyjnych, wejścia nowej konkurencji czy anomalii pogodowych), które nie były obecne w danych treningowych. Ponadto, model SVM, mimo najwyższej skuteczności, charakteryzuje się niską transparentnością,, co może rodzić opór decydentów przed zaufaniem prognozie, której mechanizmu nie można prosto wytłumaczyć językiem biznesowym.
+
+Biorąc pod uwagę specyfikę branży piwowarskiej, charakteryzującej się silną sezonowością i asymetrią kosztów (koszt utraconej sprzedaży w szczycie sezonu przewyższa koszt magazynowania), rekomenduje się przyjęcie strategii hybrydowej. **Sugeruje się wykorzystanie prognoz punktowych modelu SVM jako głównej podstawy do planowania wolumenu produkcji (operacyjna precyzja), przy jednoczesnym uwzględnieniu górnych granic przedziału ufności modelu SARIMA do ustalania bezpiecznych stanów magazynowych (zarządzanie ryzykiem)**.  Taka fuzja metod pozwala na czerpanie korzyści z precyzji uczenia maszynowego, przy zachowaniu statystycznych bezpieczników oferowanych przez klasyczną ekonometrię.
+
+# Podsumowanie
+
+Niniejszy raport dokumentuje pełny cykl analityczny przeprowadzony zgodnie ze standardem CRISP-DM, którego celem była **analiza i prognoza kwartalnej produkcji piwa w Australii**. Proces badawczy, począwszy od surowych danych, a kończąc na gotowych modelach predykcyjnych, pozwolił na wyciągnięcie kluczowych wniosków o naturze badanego sektora gospodarki.
+
+**Realizacja celów badawczych:**
+
+- Wykazano, że surowe dane historyczne obarczone były **krytycznymi błędami** (luki w pomiarach, nierealistyczne piki). Zastosowanie zaawansowanych technik preprocessingu (interpolacja liniowa, weryfikacja 3-sigma) pozwoliło na odzyskanie użyteczności analitycznej zbioru.
+
+- Analiza eksploracyjna dostarczyła fundamentalnej wiedzy o procesie. Zidentyfikowano **sztywny, multiplikatywny wzorzec sezonowy oraz kluczowy moment załamania trendu** w 1973 roku, co zdefiniowało późniejszą strategię modelowania (konieczność obsługi nieliniowości).
+
+- Dzięki integracji z zewnętrznym zbiorem danych rządowych (Available for consumption), potwierdzono **wysoką wiarygodność danych produkcyjnych** (korelacja > 0.99) oraz zidentyfikowano dojrzałość łańcucha dostaw (brak efektu bicza, produkcja sterowana popytem).
+
+- W toku prac krytycznie zweryfikowano przydatność wylosowanej metody – **Naiwnego Klasyfikatora Bayesa. Wykazano jego nieadekwatność dla ciągłych szeregów czasowych**, co doprowadziło do redefinicji problemu na zadanie regresji, co jest zgodne z iteracyjną naturą metodyki CRISP-DM.
+
+- W fazie modelowania przetestowano trzy podejścia: strukturalne (Regresja), nieliniowe (SVM) i stochastyczne (SARIMA). Wyniki eksperymentu na zbiorze testowym (rok 1993) jednoznacznie wskazują, że nie istnieje jeden idealny model, a wybór zależy od priorytetów biznesowych:
+
+    - **SVM** zdominował ranking pod względem precyzji (MAPE 2.55%), najlepiej radząc sobie z nieliniowością.
+
+    - **SARIMA** zapewniła największe bezpieczeństwo interpretacyjne i statystyczne.
+
+Jako finalny produkt analityczny rekomenduje się wdrożenie **systemu hybrydowego**. Prognozy operacyjne powinny być generowane przez algorytm SVM, natomiast poziomy zapasów bezpieczeństwa powinny być kalibrowane w oparciu o górne przedziały ufności modelu SARIMA. Takie podejście pozwala na optymalizację kosztów magazynowania przy jednoczesnym minimalizowaniu ryzyka braku towaru w kluczowym, czwartym kwartale roku.
